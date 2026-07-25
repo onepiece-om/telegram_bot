@@ -34,6 +34,17 @@ def cache_query(query):
 def lookup_query(token):
     return QUERY_CACHE.get(token)
 
+# ─── In-memory cache for identifiers (keeps callback_data short) ────
+IDENT_CACHE = {}
+
+def cache_ident(identifier):
+    token = hashlib.md5(identifier.encode()).hexdigest()[:10]
+    IDENT_CACHE[token] = identifier
+    return token
+
+def lookup_ident(token):
+    return IDENT_CACHE.get(token)
+
 # ─── Health-check server (for Render) ─────────────────────────────
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -196,7 +207,8 @@ def build_results_keyboard(docs, query, page, total):
     for d in clean_docs(docs):
         title = str(gv(d, "title", "Untitled"))[:45]
         ident = gv(d, "identifier")
-        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{ident}")])
+        token = cache_ident(ident)
+        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{token}")])
 
     nav = []
     if page > 0:
@@ -318,17 +330,23 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
             await update_or_query.edit_text(text)
         return
 
-    query_for_cache = cat["hindi"] if not used_fallback else cat["fallback"]
-    keyboard = build_results_keyboard(docs, f"catq:{cat_key}:{page}", page, min(total, MAX_RESULTS))
-    header = cat["label"]
-    if used_fallback:
-        header += " (not enough Hindi-dubbed titles - showing original language)"
-    text = render_results_text(header, docs, page)
-
-    if edit:
-        await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
-    else:
-        await update_or_query.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    try:
+        keyboard = build_results_keyboard(docs, f"catq:{cat_key}:{page}", page, min(total, MAX_RESULTS))
+        header = cat["label"]
+        if used_fallback:
+            header += " (not enough Hindi-dubbed titles - showing original language)"
+        text = render_results_text(header, docs, page)
+        if edit:
+            await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+        else:
+            await update_or_query.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    except Exception as e:
+        log.error(f"Category render error ({cat_key}): {e}")
+        text = "Could not display this category right now. Please try again."
+        if edit:
+            await update_or_query.edit_message_text(text)
+        else:
+            await update_or_query.edit_text(text)
 
 def cmd_category_factory(cat_key):
     async def handler(update, ctx):
@@ -355,7 +373,7 @@ async def cmd_random(update, ctx):
         parse_mode="HTML",
         disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
+            InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
             InlineKeyboardButton("Another", callback_data="random"),
         ]]),
     )
@@ -403,7 +421,7 @@ async def on_callback(update, ctx):
             parse_mode="HTML",
             disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
+                InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
                 InlineKeyboardButton("Another", callback_data="random"),
             ]]),
         )
@@ -447,7 +465,11 @@ async def on_callback(update, ctx):
         return
 
     if data.startswith("detail:"):
-        identifier = data[7:]
+        token = data[7:]
+        identifier = lookup_ident(token)
+        if not identifier:
+            await query.edit_message_text("This result expired. Please search again.")
+            return
         try:
             async with aiohttp.ClientSession() as session:
                 meta = await archive_metadata(session, identifier)
