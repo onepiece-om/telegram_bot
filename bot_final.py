@@ -9,8 +9,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import aiohttp
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputTextMessageContent
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, InlineQueryHandler
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputTextMessageContent, BotCommand
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, InlineQueryHandler, MessageHandler, filters
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -111,15 +111,17 @@ async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="do
     q = f'({query}) AND mediatype:(movies)'
     return await _run_search(session, q, page, rows, sort)
 
-async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc"):
+async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc", search_term=None):
     """Try Hindi-filtered search first; fall back to original language if empty.
     Over-fetches and drops junk (theme songs, episodes, generic uploads) so the
     visible page is made of real, full-length titles.
+    If search_term is given, results are narrowed to titles matching it within the category.
     Returns (docs, has_more: bool, used_fallback: bool)."""
     cat = CATEGORIES[cat_key]
     fetch_rows = rows * 4
     fetch_page = (page * rows) // fetch_rows
     offset_in_batch = (page * rows) % fetch_rows
+    term_clause = f'({search_term}) AND ' if search_term else ''
 
     async def _search_and_slice(q):
         data = await _run_search(session, q, fetch_page, fetch_rows, sort)
@@ -129,12 +131,12 @@ async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort=
         has_more = (len(docs) > offset_in_batch + rows) or (raw_total > fetch_page * fetch_rows + fetch_rows)
         return page_docs, has_more
 
-    hindi_q = f'({cat["hindi"]}) AND mediatype:(movies)'
+    hindi_q = f'{term_clause}({cat["hindi"]}) AND mediatype:(movies)'
     page_docs, has_more = await _search_and_slice(hindi_q)
     if page_docs:
         return page_docs, has_more, False
 
-    fallback_q = f'({cat["fallback"]}) AND mediatype:(movies)'
+    fallback_q = f'{term_clause}({cat["fallback"]}) AND mediatype:(movies)'
     page_docs, has_more = await _search_and_slice(fallback_q)
     return page_docs, has_more, True
 
@@ -280,19 +282,20 @@ def build_results_keyboard(docs, query, page, total):
         buttons.append(nav)
     return InlineKeyboardMarkup(buttons)
 
-def build_category_keyboard(docs, cat_key, page, has_more):
+def build_category_keyboard(docs, cat_key, page, has_more, search_token=None):
     buttons = []
     for d in docs:
         title = str(gv(d, "title", "Untitled"))[:45]
         token = cache_ident(gv(d, "identifier"))
         buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{token}")])
 
+    suffix = f":{search_token}" if search_token else ""
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("Prev", callback_data=f"cat:{cat_key}:{page - 1}"))
+        nav.append(InlineKeyboardButton("Prev", callback_data=f"cat:{cat_key}:{page - 1}{suffix}"))
     nav.append(InlineKeyboardButton(f"Page {page + 1}", callback_data="noop"))
     if has_more:
-        nav.append(InlineKeyboardButton("Next", callback_data=f"cat:{cat_key}:{page + 1}"))
+        nav.append(InlineKeyboardButton("Next", callback_data=f"cat:{cat_key}:{page + 1}{suffix}"))
     if nav:
         buttons.append(nav)
     return InlineKeyboardMarkup(buttons)
@@ -337,8 +340,9 @@ async def cmd_help(update, ctx):
         "Hindi-audio content is tried first in every category. If none is "
         "found, the bot falls back to the original language and tells you.\n\n"
         "<b>Commands:</b>\n"
-        "- /find &lt;title&gt; - Search by title\n"
+        "- /find &lt;title&gt; - Search by title (or just type the title, no command needed)\n"
         "- /bollywood, /hollywood, /south, /kdrama, /anime - Browse a category\n"
+        "- /hollywood &lt;title&gt; - Search within a category, e.g. <code>/hollywood spiderman</code>\n"
         "- /random - Get a random pick\n"
         "- /popular - Most-downloaded titles\n\n"
         "Tip: the highest quality file is listed first in the detail view.",
@@ -379,13 +383,22 @@ async def cmd_find(update, ctx):
     text = render_results_text(f"{total} result(s) for \u201c{html.escape(query)}\u201d", docs)
     await msg.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
 
-async def _run_category(update_or_query, cat_key, page=0, edit=False):
+async def on_text(update, ctx):
+    """Any plain message (no leading /) is treated as a title search, same as /find."""
+    text = (update.message.text or "").strip()
+    if not text:
+        return
+    ctx.args = text.split()
+    await cmd_find(update, ctx)
+
+async def _run_category(update_or_query, cat_key, page=0, edit=False, search_term=None):
     cat = CATEGORIES.get(cat_key)
     if not cat:
         return
     try:
         async with aiohttp.ClientSession() as session:
-            docs, has_more, used_fallback = await category_search(session, cat_key, page=page, rows=RESULTS_PER_PAGE)
+            docs, has_more, used_fallback = await category_search(
+                session, cat_key, page=page, rows=RESULTS_PER_PAGE, search_term=search_term)
     except Exception as e:
         log.error(f"Category error ({cat_key}): {e}")
         text = "Could not fetch this category right now. Please try again."
@@ -396,7 +409,8 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
         return
 
     if not docs:
-        text = f"No {cat['label']} titles found right now."
+        base = f"No {cat['label']} titles found"
+        text = f'{base} for "{html.escape(search_term)}".' if search_term else f"{base} right now."
         if edit:
             await update_or_query.edit_message_text(text)
         else:
@@ -404,8 +418,11 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
         return
 
     try:
-        keyboard = build_category_keyboard(docs, cat_key, page, has_more)
+        search_token = cache_query(search_term) if search_term else None
+        keyboard = build_category_keyboard(docs, cat_key, page, has_more, search_token=search_token)
         header = cat["label"]
+        if search_term:
+            header += f' - "{html.escape(search_term)}"'
         if used_fallback:
             header += " (not enough Hindi-dubbed titles - showing original language)"
         text = render_results_text(header, docs, page)
@@ -423,8 +440,11 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
 
 def cmd_category_factory(cat_key):
     async def handler(update, ctx):
-        msg = await update.message.reply_text(f"Browsing {CATEGORIES[cat_key]['label']}...")
-        await _run_category(msg, cat_key, page=0, edit=False)
+        search_term = " ".join(ctx.args) if ctx.args else None
+        label = CATEGORIES[cat_key]["label"]
+        intro = f'Searching {label} for "{search_term}"...' if search_term else f"Browsing {label}..."
+        msg = await update.message.reply_text(intro)
+        await _run_category(msg, cat_key, page=0, edit=False, search_term=search_term)
     return handler
 
 async def cmd_random(update, ctx):
@@ -504,7 +524,8 @@ async def on_callback(update, ctx):
         parts = data.split(":")
         cat_key = parts[1]
         page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        await _run_category(query, cat_key, page=page, edit=True)
+        search_term = lookup_query(parts[3]) if len(parts) > 3 else None
+        await _run_category(query, cat_key, page=page, edit=True, search_term=search_term)
         return
 
     if data.startswith("page:"):
@@ -640,11 +661,32 @@ async def on_error(update, ctx):
         except Exception:
             pass
 
+async def post_init(app):
+    """Registers commands with Telegram so typing '/' shows the autocomplete menu."""
+    commands = [
+        BotCommand("start", "Show category menu"),
+        BotCommand("find", "Search by title"),
+        BotCommand("bollywood", "Browse, or /bollywood <title> to search"),
+        BotCommand("hollywood", "Browse, or /hollywood <title> to search"),
+        BotCommand("south", "Browse, or /south <title> to search"),
+        BotCommand("kdrama", "Browse, or /kdrama <title> to search"),
+        BotCommand("anime", "Browse, or /anime <title> to search"),
+        BotCommand("random", "Get a random pick"),
+        BotCommand("popular", "Most-downloaded titles"),
+        BotCommand("help", "How to use this bot"),
+        BotCommand("about", "About this bot"),
+    ]
+    try:
+        await app.bot.set_my_commands(commands)
+        log.info("Command menu registered with Telegram.")
+    except Exception as e:
+        log.error(f"Failed to set command menu: {e}")
+
 def main():
     if not BOT_TOKEN:
         log.error("TELEGRAM_BOT_TOKEN not set!")
         return
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("about", cmd_about))
@@ -657,6 +699,7 @@ def main():
 
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(InlineQueryHandler(on_inline))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)
     log.info("Movie/Anime/K-Drama bot starting (polling)...")
     app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
