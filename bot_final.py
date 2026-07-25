@@ -9,7 +9,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import aiohttp
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputTextMessageContent, BotCommand
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputTextMessageContent, BotCommand, MenuButtonCommands
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, InlineQueryHandler, MessageHandler, filters
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
@@ -267,8 +267,8 @@ def build_results_keyboard(docs, query, page, total):
     for d in clean_docs(docs):
         title = str(gv(d, "title", "Untitled"))[:45]
         ident = gv(d, "identifier")
-        token = cache_ident(ident)
-        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{token}")])
+        ident_token = cache_ident(ident)
+        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{ident_token}")])
 
     nav = []
     if page > 0:
@@ -662,7 +662,8 @@ async def on_error(update, ctx):
             pass
 
 async def post_init(app):
-    """Registers commands with Telegram so typing '/' shows the autocomplete menu."""
+    """Registers commands with Telegram so typing '/' shows the autocomplete menu,
+    and enables the ☰ menu button next to the message box for quick command access."""
     commands = [
         BotCommand("start", "Show category menu"),
         BotCommand("find", "Search by title"),
@@ -678,7 +679,8 @@ async def post_init(app):
     ]
     try:
         await app.bot.set_my_commands(commands)
-        log.info("Command menu registered with Telegram.")
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        log.info("Command menu and menu button registered with Telegram.")
     except Exception as e:
         log.error(f"Failed to set command menu: {e}")
 
