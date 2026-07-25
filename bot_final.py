@@ -98,10 +98,12 @@ def find_mp4_files(metadata):
     files = metadata.get("files", [])
     mp4s = []
     for f in files:
-        name = f.get("name", "")
-        fmt = f.get("format", "")
+        name = f.get("name") or ""
+        fmt = f.get("format") or ""
+        if not name:
+            continue
         if fmt in ("MPEG4", "h.264", "H.264", "512Kb MPEG4", "Matroska") or name.lower().endswith((".mp4", ".mkv")):
-            size = f.get("size", "0")
+            size = f.get("size") or "0"
             try:
                 size_mb = int(size) / (1024 * 1024)
                 size_str = f"{size_mb:.0f} MB" if size_mb > 1 else f"{int(size)/1024:.0f} KB"
@@ -120,14 +122,27 @@ def truncate(text, limit=300):
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit] + "…" if len(text) > limit else text
 
+def gv(d, key, default=""):
+    """Safe getter: dict.get() only falls back to default when the key is
+    MISSING, not when its value is None/empty — Archive.org often returns
+    'title': null etc, which used to crash the bot. This always returns
+    a usable value."""
+    val = d.get(key)
+    return val if val not in (None, "") else default
+
+def clean_docs(docs):
+    """Drop any result that doesn't even have an identifier — can't do
+    anything with it, and it would crash the keyboard/callback logic."""
+    return [d for d in docs if gv(d, "identifier")]
+
 # ─── Message formatting ─────────────────────────────────────────────────
 def format_movie_card(doc):
-    title = html.escape(doc.get("title", "Untitled"))
-    year = doc.get("year", "")
-    creator = html.escape(doc.get("creator", "") or "")
-    downloads = doc.get("downloads", 0)
-    desc = html.escape(truncate(doc.get("description", ""), 280))
-    identifier = doc.get("identifier", "")
+    title = html.escape(gv(doc, "title", "Untitled"))
+    year = gv(doc, "year", "")
+    creator = html.escape(gv(doc, "creator", ""))
+    downloads = doc.get("downloads") or 0
+    desc = html.escape(truncate(gv(doc, "description", ""), 280))
+    identifier = gv(doc, "identifier", "")
 
     lines = [f"🎬 <b>{title}</b>"]
     meta_parts = []
@@ -147,9 +162,9 @@ def format_movie_card(doc):
 def build_results_keyboard(docs, query, page, total):
     buttons = []
     token = cache_query(query)
-    for d in docs:
-        title = d.get("title", "Untitled")[:45]
-        ident = d["identifier"]
+    for d in clean_docs(docs):
+        title = gv(d, "title", "Untitled")[:45]
+        ident = gv(d, "identifier")
         buttons.append([InlineKeyboardButton(f"▶ {title}", callback_data=f"detail:{ident}")])
 
     nav = []
@@ -215,7 +230,7 @@ async def cmd_find(update, ctx):
         await msg.edit_text("⚠️ Search failed. Please try again in a moment.")
         return
 
-    docs = data.get("response", {}).get("docs", [])
+    docs = clean_docs(data.get("response", {}).get("docs", []))
     total = data.get("response", {}).get("numFound", 0)
     if not docs:
         await msg.edit_text(f"😕 No matches for “{html.escape(query)}”.\nTry different keywords.")
@@ -224,8 +239,8 @@ async def cmd_find(update, ctx):
     keyboard = build_results_keyboard(docs, query, 0, min(total, MAX_RESULTS))
     text_lines = [f"🎬 <b>{total} result(s)</b> for “{html.escape(query)}”\n"]
     for i, d in enumerate(docs, 1):
-        title = html.escape(d.get("title", "Untitled"))
-        year = d.get("year", "")
+        title = html.escape(gv(d, "title", "Untitled"))
+        year = gv(d, "year", "")
         year_str = f" ({year})" if year else ""
         text_lines.append(f"{i}. <b>{title}</b>{year_str}")
     text_lines.append("\n👇 Tap a title for details, stream & download links:")
@@ -236,7 +251,7 @@ async def cmd_random(update, ctx):
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, "*", page=0, rows=1, sort="random")
-            docs = data.get("response", {}).get("docs", [])
+            docs = clean_docs(data.get("response", {}).get("docs", []))
     except Exception as e:
         log.error(f"Random error: {e}")
         await msg.edit_text("⚠️ Could not fetch a random pick. Try again.")
@@ -250,7 +265,7 @@ async def cmd_random(update, ctx):
         parse_mode="HTML",
         disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{doc['identifier']}"),
+            InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
             InlineKeyboardButton("🎲 Another", callback_data="random"),
         ]]),
     )
@@ -260,7 +275,7 @@ async def cmd_popular(update, ctx):
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, "*", page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
-            docs = data.get("response", {}).get("docs", [])
+            docs = clean_docs(data.get("response", {}).get("docs", []))
             total = data.get("response", {}).get("numFound", 0)
     except Exception as e:
         log.error(f"Popular error: {e}")
@@ -272,8 +287,8 @@ async def cmd_popular(update, ctx):
     keyboard = build_results_keyboard(docs, "*", 0, min(total, MAX_RESULTS))
     text_lines = ["🔥 <b>Most-Downloaded</b>\n"]
     for i, d in enumerate(docs, 1):
-        title = html.escape(d.get("title", "Untitled"))
-        dl = d.get("downloads", 0)
+        title = html.escape(gv(d, "title", "Untitled"))
+        dl = d.get("downloads") or 0
         text_lines.append(f"{i}. <b>{title}</b> — ⬇️ {dl:,}")
     text_lines.append("\n👇 Tap a title for details:")
     await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
@@ -303,7 +318,7 @@ async def cmd_genre(update, ctx):
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, GENRE_MAP[genre], page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
-            docs = data.get("response", {}).get("docs", [])
+            docs = clean_docs(data.get("response", {}).get("docs", []))
             total = data.get("response", {}).get("numFound", 0)
     except Exception as e:
         log.error(f"Genre error: {e}")
@@ -315,8 +330,8 @@ async def cmd_genre(update, ctx):
     keyboard = build_results_keyboard(docs, GENRE_MAP[genre], 0, min(total, MAX_RESULTS))
     text_lines = [f"🎭 <b>{genre.title()}</b> ({total} found)\n"]
     for i, d in enumerate(docs, 1):
-        title = html.escape(d.get("title", "Untitled"))
-        year = d.get("year", "")
+        title = html.escape(gv(d, "title", "Untitled"))
+        year = gv(d, "year", "")
         year_str = f" ({year})" if year else ""
         text_lines.append(f"{i}. <b>{title}</b>{year_str}")
     text_lines.append("\n👇 Tap a title for details:")
@@ -332,7 +347,7 @@ async def on_callback(update, ctx):
         try:
             async with aiohttp.ClientSession() as session:
                 result = await archive_search(session, "*", page=0, rows=1, sort="random")
-                docs = result.get("response", {}).get("docs", [])
+                docs = clean_docs(result.get("response", {}).get("docs", []))
         except Exception:
             await query.edit_message_text("⚠️ Could not fetch a random pick.")
             return
@@ -344,7 +359,7 @@ async def on_callback(update, ctx):
             parse_mode="HTML",
             disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{doc['identifier']}"),
+                InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
                 InlineKeyboardButton("🎲 Another", callback_data="random"),
             ]]),
         )
@@ -369,7 +384,7 @@ async def on_callback(update, ctx):
         try:
             async with aiohttp.ClientSession() as session:
                 result = await archive_search(session, search_query, page=page, rows=RESULTS_PER_PAGE)
-                docs = result.get("response", {}).get("docs", [])
+                docs = clean_docs(result.get("response", {}).get("docs", []))
                 total = result.get("response", {}).get("numFound", 0)
         except Exception as e:
             log.error(f"Pagination error: {e}")
@@ -381,8 +396,8 @@ async def on_callback(update, ctx):
         keyboard = build_results_keyboard(docs, search_query, page, min(total, MAX_RESULTS))
         text_lines = [f"🎬 <b>Results — Page {page + 1}</b>\n"]
         for i, d in enumerate(docs, 1):
-            title = html.escape(d.get("title", "Untitled"))
-            year = d.get("year", "")
+            title = html.escape(gv(d, "title", "Untitled"))
+            year = gv(d, "year", "")
             year_str = f" ({year})" if year else ""
             text_lines.append(f"{page * RESULTS_PER_PAGE + i}. <b>{title}</b>{year_str}")
         text_lines.append("\n👇 Tap a title for details:")
@@ -401,7 +416,7 @@ async def on_callback(update, ctx):
         try:
             async with aiohttp.ClientSession() as session:
                 result = await archive_search(session, query_str, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
-                docs = result.get("response", {}).get("docs", [])
+                docs = clean_docs(result.get("response", {}).get("docs", []))
                 total = result.get("response", {}).get("numFound", 0)
         except Exception as e:
             log.error(f"Similar error: {e}")
@@ -413,8 +428,8 @@ async def on_callback(update, ctx):
         keyboard = build_results_keyboard(docs, query_str, 0, min(total, MAX_RESULTS))
         text_lines = ["🧩 <b>Similar length picks</b>\n"]
         for i, d in enumerate(docs, 1):
-            title = html.escape(d.get("title", "Untitled"))
-            year = d.get("year", "")
+            title = html.escape(gv(d, "title", "Untitled"))
+            year = gv(d, "year", "")
             year_str = f" ({year})" if year else ""
             text_lines.append(f"{i}. <b>{title}</b>{year_str}")
         text_lines.append("\n👇 Tap a title for details:")
@@ -433,12 +448,12 @@ async def on_callback(update, ctx):
         if not meta:
             await query.edit_message_text("⚠️ Not found.")
             return
-        d = meta.get("metadata", {})
-        title = html.escape(d.get("title", "Untitled"))
-        year = d.get("year", d.get("date", ""))
-        creator = html.escape(d.get("creator", "") or "")
-        desc = html.escape(truncate(d.get("description", ""), 400))
-        runtime = d.get("runtime", "")
+        d = meta.get("metadata", {}) or {}
+        title = html.escape(gv(d, "title", "Untitled"))
+        year = gv(d, "year") or gv(d, "date", "")
+        creator = html.escape(gv(d, "creator", ""))
+        desc = html.escape(truncate(gv(d, "description", ""), 400))
+        runtime = gv(d, "runtime", "")
 
         lines = [f"🎬 <b>{title}</b>"]
         meta_parts = []
@@ -495,17 +510,17 @@ async def on_inline(update, ctx):
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, query_text, page=0, rows=RESULTS_PER_PAGE)
-            docs = data.get("response", {}).get("docs", [])
+            docs = clean_docs(data.get("response", {}).get("docs", []))
     except Exception as e:
         log.error(f"Inline search error: {e}")
         await inline_query.answer([], cache_time=5)
         return
     results = []
     for d in docs:
-        ident = d["identifier"]
-        title = d.get("title", "Untitled")
-        year = d.get("year", "")
-        desc = truncate(d.get("description", ""), 100)
+        ident = gv(d, "identifier")
+        title = gv(d, "title", "Untitled")
+        year = gv(d, "year", "")
+        desc = truncate(gv(d, "description", ""), 100)
         thumb_url = f"{ARCHIVE_THUMB}{ident}"
         results.append({
             "type": "article",
