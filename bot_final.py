@@ -52,19 +52,19 @@ def run_health_server():
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
 # ─── Archive.org helpers ────────────────────────────────────────────────
-# ONLY movies, anime, and k-dramas — nothing else. Runtime 1200s(20min)-
-# 14400s(4hr) so trailers/clips/shorts never show up, only real content.
+# ONLY movies, anime, and k-dramas — nothing else. We do NOT hard-require
+# a runtime field in the search query itself (most archive.org items don't
+# have it populated, which was returning zero results for everything).
 CATEGORY_FILTER = (
     '(mediatype:(movies)) AND '
-    '(collection:(movies) OR collection:(anime) OR collection:(korean_drama) '
-    'OR subject:("anime") OR subject:("kdrama") OR subject:("korean drama")) '
-    'AND runtime:[1200 TO 14400]'
+    '(collection:(movies) OR collection:(feature_films) OR collection:(anime) '
+    'OR collection:(korean_drama) OR subject:("anime") OR subject:("kdrama") '
+    'OR subject:("korean drama"))'
 )
 
-async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc"):
-    quality_query = f'({query}) AND {CATEGORY_FILTER}'
+async def _run_search(session, q, page, rows, sort):
     params = {
-        "q": quality_query,
+        "q": q,
         "fl[]": "identifier,title,year,downloads,description,creator,runtime,collection",
         "sort[]": sort,
         "rows": rows,
@@ -74,6 +74,18 @@ async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="do
     async with session.get(ARCHIVE_SEARCH, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
         r.raise_for_status()
         return await r.json()
+
+async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc"):
+    # 1) Try the strict category filter first.
+    strict_q = f'({query}) AND {CATEGORY_FILTER}'
+    data = await _run_search(session, strict_q, page, rows, sort)
+    if data.get("response", {}).get("numFound", 0) > 0:
+        return data
+
+    # 2) Fallback: just movies, no collection restriction — still no junk
+    #    mediatypes (audio/texts/etc), but don't return an empty result.
+    loose_q = f'({query}) AND mediatype:(movies)'
+    return await _run_search(session, loose_q, page, rows, sort)
 
 async def archive_metadata(session, identifier):
     async with session.get(f"{ARCHIVE_META}{identifier}", timeout=aiohttp.ClientTimeout(total=15)) as r:
