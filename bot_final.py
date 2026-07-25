@@ -123,12 +123,16 @@ def truncate(text, limit=300):
     return text[:limit] + "…" if len(text) > limit else text
 
 def gv(d, key, default=""):
-    """Safe getter: dict.get() only falls back to default when the key is
-    MISSING, not when its value is None/empty — Archive.org often returns
-    'title': null etc, which used to crash the bot. This always returns
-    a usable value."""
+    """Safe getter: handles missing keys, None/empty values, AND
+    Archive.org's multi-valued fields (which come back as a JSON list,
+    e.g. creator: ["Dir A", "Dir B"]) — always returns a plain string."""
     val = d.get(key)
-    return val if val not in (None, "") else default
+    if val is None or val == "" or val == []:
+        return default
+    if isinstance(val, list):
+        val = ", ".join(str(v) for v in val if v)
+        return val or default
+    return str(val)
 
 def clean_docs(docs):
     """Drop any result that doesn't even have an identifier — can't do
@@ -225,26 +229,25 @@ async def cmd_find(update, ctx):
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, query, page=0, rows=RESULTS_PER_PAGE)
-    except Exception as e:
-        log.error(f"Search error: {e}")
+
+        docs = clean_docs(data.get("response", {}).get("docs", []))
+        total = data.get("response", {}).get("numFound", 0)
+        if not docs:
+            await msg.edit_text(f"😕 No matches for “{html.escape(query)}”.\nTry different keywords.")
+            return
+
+        keyboard = build_results_keyboard(docs, query, 0, min(total, MAX_RESULTS))
+        text_lines = [f"🎬 <b>{total} result(s)</b> for “{html.escape(query)}”\n"]
+        for i, d in enumerate(docs, 1):
+            title = html.escape(gv(d, "title", "Untitled"))
+            year = gv(d, "year", "")
+            year_str = f" ({year})" if year else ""
+            text_lines.append(f"{i}. <b>{title}</b>{year_str}")
+        text_lines.append("\n👇 Tap a title for details, stream & download links:")
+        await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
+    except Exception:
+        log.error(f"cmd_find crashed:\n{traceback.format_exc()}")
         await msg.edit_text("⚠️ Search failed. Please try again in a moment.")
-        return
-
-    docs = clean_docs(data.get("response", {}).get("docs", []))
-    total = data.get("response", {}).get("numFound", 0)
-    if not docs:
-        await msg.edit_text(f"😕 No matches for “{html.escape(query)}”.\nTry different keywords.")
-        return
-
-    keyboard = build_results_keyboard(docs, query, 0, min(total, MAX_RESULTS))
-    text_lines = [f"🎬 <b>{total} result(s)</b> for “{html.escape(query)}”\n"]
-    for i, d in enumerate(docs, 1):
-        title = html.escape(gv(d, "title", "Untitled"))
-        year = gv(d, "year", "")
-        year_str = f" ({year})" if year else ""
-        text_lines.append(f"{i}. <b>{title}</b>{year_str}")
-    text_lines.append("\n👇 Tap a title for details, stream & download links:")
-    await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
 
 async def cmd_random(update, ctx):
     msg = await update.message.reply_text("🎲 Picking a random pick…")
@@ -252,23 +255,22 @@ async def cmd_random(update, ctx):
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, "*", page=0, rows=1, sort="random")
             docs = clean_docs(data.get("response", {}).get("docs", []))
-    except Exception as e:
-        log.error(f"Random error: {e}")
+        if not docs:
+            await msg.edit_text("😕 Nothing found. Try again.")
+            return
+        doc = docs[0]
+        await msg.edit_text(
+            format_movie_card(doc),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
+                InlineKeyboardButton("🎲 Another", callback_data="random"),
+            ]]),
+        )
+    except Exception:
+        log.error(f"cmd_random crashed:\n{traceback.format_exc()}")
         await msg.edit_text("⚠️ Could not fetch a random pick. Try again.")
-        return
-    if not docs:
-        await msg.edit_text("😕 Nothing found. Try again.")
-        return
-    doc = docs[0]
-    await msg.edit_text(
-        format_movie_card(doc),
-        parse_mode="HTML",
-        disable_web_page_preview=True,
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("🎬 Watch / Download", callback_data=f"detail:{gv(doc, 'identifier')}"),
-            InlineKeyboardButton("🎲 Another", callback_data="random"),
-        ]]),
-    )
 
 async def cmd_popular(update, ctx):
     msg = await update.message.reply_text("🔥 Fetching popular picks…")
@@ -277,21 +279,20 @@ async def cmd_popular(update, ctx):
             data = await archive_search(session, "*", page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
             docs = clean_docs(data.get("response", {}).get("docs", []))
             total = data.get("response", {}).get("numFound", 0)
-    except Exception as e:
-        log.error(f"Popular error: {e}")
+        if not docs:
+            await msg.edit_text("😕 Nothing found.")
+            return
+        keyboard = build_results_keyboard(docs, "*", 0, min(total, MAX_RESULTS))
+        text_lines = ["🔥 <b>Most-Downloaded</b>\n"]
+        for i, d in enumerate(docs, 1):
+            title = html.escape(gv(d, "title", "Untitled"))
+            dl = d.get("downloads") or 0
+            text_lines.append(f"{i}. <b>{title}</b> — ⬇️ {dl:,}")
+        text_lines.append("\n👇 Tap a title for details:")
+        await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
+    except Exception:
+        log.error(f"cmd_popular crashed:\n{traceback.format_exc()}")
         await msg.edit_text("⚠️ Could not fetch popular picks.")
-        return
-    if not docs:
-        await msg.edit_text("😕 Nothing found.")
-        return
-    keyboard = build_results_keyboard(docs, "*", 0, min(total, MAX_RESULTS))
-    text_lines = ["🔥 <b>Most-Downloaded</b>\n"]
-    for i, d in enumerate(docs, 1):
-        title = html.escape(gv(d, "title", "Untitled"))
-        dl = d.get("downloads") or 0
-        text_lines.append(f"{i}. <b>{title}</b> — ⬇️ {dl:,}")
-    text_lines.append("\n👇 Tap a title for details:")
-    await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
 
 GENRE_MAP = {
     "comedy": 'collection:(comedy_movies) OR subject:("comedy")',
@@ -314,35 +315,43 @@ async def cmd_genre(update, ctx):
     if genre not in GENRE_MAP:
         await update.message.reply_text(f"Unknown genre. Available: {', '.join(GENRE_MAP.keys())}")
         return
-    msg = await update.message.reply_text(f"🎭 Browsing <b>{genre}</b>…", parse_mode="HTML")
+    msg = await update.message.reply_text(f"🎭 Browsing <b>{html.escape(genre)}</b>…", parse_mode="HTML")
     try:
         async with aiohttp.ClientSession() as session:
             data = await archive_search(session, GENRE_MAP[genre], page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
             docs = clean_docs(data.get("response", {}).get("docs", []))
             total = data.get("response", {}).get("numFound", 0)
-    except Exception as e:
-        log.error(f"Genre error: {e}")
+        if not docs:
+            await msg.edit_text(f"😕 No results found in {html.escape(genre)}.")
+            return
+        keyboard = build_results_keyboard(docs, GENRE_MAP[genre], 0, min(total, MAX_RESULTS))
+        text_lines = [f"🎭 <b>{genre.title()}</b> ({total} found)\n"]
+        for i, d in enumerate(docs, 1):
+            title = html.escape(gv(d, "title", "Untitled"))
+            year = gv(d, "year", "")
+            year_str = f" ({year})" if year else ""
+            text_lines.append(f"{i}. <b>{title}</b>{year_str}")
+        text_lines.append("\n👇 Tap a title for details:")
+        await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
+    except Exception:
+        log.error(f"cmd_genre crashed:\n{traceback.format_exc()}")
         await msg.edit_text("⚠️ Could not fetch genre results.")
-        return
-    if not docs:
-        await msg.edit_text(f"😕 No results found in {genre}.")
-        return
-    keyboard = build_results_keyboard(docs, GENRE_MAP[genre], 0, min(total, MAX_RESULTS))
-    text_lines = [f"🎭 <b>{genre.title()}</b> ({total} found)\n"]
-    for i, d in enumerate(docs, 1):
-        title = html.escape(gv(d, "title", "Untitled"))
-        year = gv(d, "year", "")
-        year_str = f" ({year})" if year else ""
-        text_lines.append(f"{i}. <b>{title}</b>{year_str}")
-    text_lines.append("\n👇 Tap a title for details:")
-    await msg.edit_text("\n".join(text_lines), parse_mode="HTML", reply_markup=keyboard)
 
 # ─── Callback query handler ─────────────────────────────────────────────
 async def on_callback(update, ctx):
     query = update.callback_query
     await query.answer()
     data = query.data
+    try:
+        await _handle_callback(query, data)
+    except Exception:
+        log.error(f"on_callback crashed on data={data!r}:\n{traceback.format_exc()}")
+        try:
+            await query.edit_message_text("⚠️ Something went wrong loading that. Please try again.")
+        except Exception:
+            pass
 
+async def _handle_callback(query, data):
     if data == "random":
         try:
             async with aiohttp.ClientSession() as session:
