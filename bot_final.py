@@ -273,6 +273,42 @@ def format_movie_card(doc):
     lines.append(f"\n<a href=\"https://archive.org/details/{identifier}\">View on Archive.org</a>")
     return "\n".join(lines)
 
+async def send_poster_card(chat, doc, reply_markup):
+    """Sends a movie card as a photo (poster) with caption, falling back to
+    plain text if the poster image is missing or Telegram rejects it
+    (e.g. caption too long or no valid thumbnail for this item)."""
+    identifier = gv(doc, "identifier", "")
+    caption = format_movie_card(doc)
+    if len(caption) > 1024:
+        caption = caption[:1000] + "..."
+    if identifier:
+        try:
+            await chat.send_photo(
+                photo=f"{ARCHIVE_THUMB}{identifier}",
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            return
+        except Exception as e:
+            log.warning(f"Poster send failed for {identifier}, falling back to text: {e}")
+    await chat.send_message(
+        format_movie_card(doc), parse_mode="HTML",
+        disable_web_page_preview=True, reply_markup=reply_markup)
+
+async def safe_show_menu(query):
+    """The category menu is plain text, but the message it's replacing might
+    now be a photo (poster) message, which Telegram won't let us edit into
+    text. Try the normal edit first; if that fails, send a fresh message."""
+    try:
+        await query.edit_message_text("Pick a category:", reply_markup=category_menu_keyboard())
+    except Exception:
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        await query.message.chat.send_message("Pick a category:", reply_markup=category_menu_keyboard())
+
 def build_results_keyboard(docs, query, page, total):
     buttons = []
     token = cache_query(query)
@@ -473,15 +509,15 @@ async def cmd_random(update, ctx):
         await msg.edit_text("Nothing found. Try again.")
         return
     doc = docs[0]
-    await msg.edit_text(
-        format_movie_card(doc),
-        parse_mode="HTML",
-        disable_web_page_preview=True,
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
-            InlineKeyboardButton("Another", callback_data="random"),
-        ]]),
-    )
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
+        InlineKeyboardButton("Another", callback_data="random"),
+    ]])
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+    await send_poster_card(update.effective_chat, doc, keyboard)
 
 async def cmd_popular(update, ctx):
     msg = await update.message.reply_text("Fetching popular titles...")
@@ -521,15 +557,15 @@ async def on_callback(update, ctx):
         if not docs:
             return
         doc = docs[0]
-        await query.edit_message_text(
-            format_movie_card(doc),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
-                InlineKeyboardButton("Another", callback_data="random"),
-            ]]),
-        )
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
+            InlineKeyboardButton("Another", callback_data="random"),
+        ]])
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        await send_poster_card(query.message.chat, doc, keyboard)
         return
 
     if data.startswith("cat:"):
@@ -620,14 +656,27 @@ async def on_callback(update, ctx):
         buttons.append([InlineKeyboardButton("Stream on Archive.org", url=f"https://archive.org/details/{identifier}")])
         buttons.append([InlineKeyboardButton("Back to menu", callback_data="menu")])
 
-        await query.edit_message_text(
-            "\n".join(lines), parse_mode="HTML", disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup(buttons))
+        caption = "\n".join(lines)
+        reply_markup = InlineKeyboardMarkup(buttons)
+        if len(caption) > 1024:
+            caption = caption[:1000] + "..."
+        try:
+            await query.message.chat.send_photo(
+                photo=f"{ARCHIVE_THUMB}{identifier}",
+                caption=caption, parse_mode="HTML", reply_markup=reply_markup)
+            try:
+                await query.message.delete()
+            except Exception:
+                pass
+        except Exception as e:
+            log.warning(f"Poster send failed for {identifier}, falling back to text: {e}")
+            await query.edit_message_text(
+                "\n".join(lines), parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=reply_markup)
         return
 
     if data == "menu":
-        await query.edit_message_text(
-            "Pick a category:", reply_markup=category_menu_keyboard())
+        await safe_show_menu(query)
         return
 
 # ─── Inline query handler ─────────────────────────────
@@ -720,7 +769,10 @@ def main():
 
 if __name__ == "__main__":
     threading.Thread(target=run_health_server, daemon=True).start()
-    try:
-        main()
-    except Exception:
-        log.error(f"FATAL CRASH:\n{traceback.format_exc()}")
+    while True:
+        try:
+            main()
+        except Exception:
+            log.error(f"FATAL CRASH:\n{traceback.format_exc()}")
+            import time
+            time.sleep(5)
