@@ -138,6 +138,18 @@ async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort=
 
     fallback_q = f'{term_clause}({cat["fallback"]}) AND mediatype:(movies)'
     page_docs, has_more = await _search_and_slice(fallback_q)
+    if page_docs:
+        return page_docs, has_more, True
+
+    # Third tier: if a search term was given but the category's collection/subject
+    # tags didn't match anything on Archive.org, drop the category filter entirely
+    # and do a plain title search (same as /find) so real titles aren't missed
+    # just because their metadata wasn't tagged the way we expected.
+    if search_term:
+        plain_q = f'({search_term}) AND mediatype:(movies)'
+        page_docs, has_more = await _search_and_slice(plain_q)
+        return page_docs, has_more, True
+
     return page_docs, has_more, True
 
 async def archive_metadata(session, identifier):
