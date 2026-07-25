@@ -19,6 +19,8 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Inli
 # If left unset, the bot just skips the TMDB fallback and only uses Archive.org.
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
+YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "")
+YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 POSTER_BASE_URL = "https://image.tmdb.org/t/p/w500"
 ARCHIVE_SEARCH = "https://archive.org/advancedsearch.php"
@@ -264,6 +266,66 @@ async def send_tmdb_card(chat, movie, session):
             log.warning(f"TMDB poster send failed, falling back to text: {e}")
     await chat.send_message(text, parse_mode="HTML", disable_web_page_preview=True)
 
+# ─── YouTube API (full movies uploaded legally by official channels) ─
+async def youtube_search_full_movies(session, query, max_results=5):
+    """Searches YouTube for full-length movies. videoDuration='long' only
+    returns videos over 20 minutes (filters out trailers/clips at the API
+    level), and we additionally require 'full movie' in the title and drop
+    anything matching our junk-keyword list, so results are the real thing."""
+    if not YOUTUBE_API_KEY:
+        return []
+    params = {
+        "part": "snippet",
+        "q": f"{query} full movie",
+        "type": "video",
+        "videoDuration": "long",
+        "maxResults": max_results,
+        "safeSearch": "moderate",
+        "key": YOUTUBE_API_KEY,
+    }
+    try:
+        async with session.get(YOUTUBE_SEARCH_URL, params=params, timeout=aiohttp.ClientTimeout(total=10)) as r:
+            r.raise_for_status()
+            data = await r.json()
+    except Exception as e:
+        log.error(f"YouTube search error: {e}")
+        return []
+
+    videos = []
+    for item in data.get("items", []):
+        snippet = item.get("snippet", {})
+        title = snippet.get("title", "")
+        low = title.lower()
+        if "full movie" not in low and "full film" not in low:
+            continue
+        if any(kw in low for kw in JUNK_KEYWORDS):
+            continue
+        video_id = item.get("id", {}).get("videoId")
+        if not video_id:
+            continue
+        thumbs = snippet.get("thumbnails", {})
+        thumb = (thumbs.get("high") or thumbs.get("default") or {}).get("url")
+        videos.append({
+            "title": title,
+            "video_id": video_id,
+            "channel": snippet.get("channelTitle", ""),
+            "thumbnail": thumb,
+            "description": snippet.get("description", ""),
+        })
+    return videos
+
+def format_youtube_card(video):
+    title = html.escape(video["title"])
+    channel = html.escape(video.get("channel", ""))
+    desc = html.escape(truncate(video.get("description", ""), 200))
+    lines = [f"<b>{title}</b>"]
+    if channel:
+        lines.append(f"Channel: {channel}")
+    if desc:
+        lines.append(f"\n{desc}")
+    lines.append(f"\n<a href=\"https://www.youtube.com/watch?v={video['video_id']}\">Watch on YouTube</a>")
+    return "\n".join(lines)
+
 # ─── Search Functions ────────────────────────────────────────────
 async def _run_search(session, q, page, rows, sort):
     params = {
@@ -314,19 +376,23 @@ async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort=
     return page_docs, has_more, True
 
 async def enhanced_multi_search(session, query):
-    """Searches Archive.org and TMDB concurrently. Archive.org results (which
-    have working download/stream links) always take priority - TMDB is
-    returned separately and only used by the caller as a fallback when
-    Archive.org has nothing, so the two never get mixed into one list."""
+    """Searches Archive.org, YouTube, and TMDB concurrently. Each source's
+    results are returned separately (never mixed into one list) so the
+    caller can show them in priority order: Archive.org (direct downloads)
+    first, then YouTube (watchable full movies), then TMDB (info + legal
+    streaming pointers) only if nothing playable was found."""
     archive_task = archive_search(session, query, page=0, rows=RESULTS_PER_PAGE)
+    youtube_task = youtube_search_full_movies(session, query)
     tmdb_task = tmdb_search(session, query)
-    archive_data, tmdb_data = await asyncio.gather(archive_task, tmdb_task, return_exceptions=True)
+    archive_data, youtube_data, tmdb_data = await asyncio.gather(
+        archive_task, youtube_task, tmdb_task, return_exceptions=True)
 
     archive_docs = []
     if isinstance(archive_data, dict):
         archive_docs = filter_quality(clean_docs(archive_data.get("response", {}).get("docs", [])))
+    youtube_videos = youtube_data if isinstance(youtube_data, list) else []
     tmdb_movie = tmdb_data if isinstance(tmdb_data, dict) and tmdb_data else None
-    return archive_docs, tmdb_movie
+    return archive_docs, youtube_videos, tmdb_movie
 
 # ─── Message Formatting ──────────────────────────────────────────
 def format_movie_card(doc):
@@ -435,7 +501,8 @@ async def cmd_help(update, ctx):
         "- /bollywood, /hollywood, /south, /kdrama, /anime - Browse a category\n"
         "- /hollywood &lt;title&gt; - Search within a category\n"
         "- /random - Get a random pick\n"
-        "- /popular - Most-downloaded titles", parse_mode="HTML")
+        "- /popular - Most-downloaded titles\n\n"
+        "/find also automatically checks YouTube and TMDB if nothing is found on Archive.org.", parse_mode="HTML")
 
 async def cmd_about(update, ctx):
     await update.message.reply_text(
@@ -451,11 +518,15 @@ async def cmd_find(update, ctx):
     msg = await update.message.reply_text(f"\U0001F50D Searching for \u201c{html.escape(query)}\u201d...")
     try:
         async with aiohttp.ClientSession() as session:
-            docs, tmdb_movie = await enhanced_multi_search(session, query)
+            docs, youtube_videos, tmdb_movie = await enhanced_multi_search(session, query)
             if docs:
                 keyboard = build_results_keyboard(docs, query, 0, len(docs))
                 text = render_results_text(f"Results for \u201c{html.escape(query)}\u201d", docs)
                 await msg.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+            elif youtube_videos:
+                buttons = [[InlineKeyboardButton(v["title"][:45], url=f"https://www.youtube.com/watch?v={v['video_id']}")] for v in youtube_videos]
+                text = f"<b>Found on YouTube for \u201c{html.escape(query)}\u201d</b>\n\nTap to watch:"
+                await msg.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(buttons))
             elif tmdb_movie:
                 await msg.delete()
                 await send_tmdb_card(update.effective_chat, tmdb_movie, session)
