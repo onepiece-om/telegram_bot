@@ -113,15 +113,30 @@ async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="do
 
 async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc"):
     """Try Hindi-filtered search first; fall back to original language if empty.
-    Returns (data, used_fallback: bool)."""
+    Over-fetches and drops junk (theme songs, episodes, generic uploads) so the
+    visible page is made of real, full-length titles.
+    Returns (docs, has_more: bool, used_fallback: bool)."""
     cat = CATEGORIES[cat_key]
+    fetch_rows = rows * 4
+    fetch_page = (page * rows) // fetch_rows
+    offset_in_batch = (page * rows) % fetch_rows
+
+    async def _search_and_slice(q):
+        data = await _run_search(session, q, fetch_page, fetch_rows, sort)
+        docs = filter_quality(clean_docs(data.get("response", {}).get("docs", [])))
+        page_docs = docs[offset_in_batch:offset_in_batch + rows]
+        raw_total = data.get("response", {}).get("numFound", 0)
+        has_more = (len(docs) > offset_in_batch + rows) or (raw_total > fetch_page * fetch_rows + fetch_rows)
+        return page_docs, has_more
+
     hindi_q = f'({cat["hindi"]}) AND mediatype:(movies)'
-    data = await _run_search(session, hindi_q, page, rows, sort)
-    if data.get("response", {}).get("numFound", 0) > 0:
-        return data, False
+    page_docs, has_more = await _search_and_slice(hindi_q)
+    if page_docs:
+        return page_docs, has_more, False
+
     fallback_q = f'({cat["fallback"]}) AND mediatype:(movies)'
-    data = await _run_search(session, fallback_q, page, rows, sort)
-    return data, True
+    page_docs, has_more = await _search_and_slice(fallback_q)
+    return page_docs, has_more, True
 
 async def archive_metadata(session, identifier):
     async with session.get(f"{ARCHIVE_META}{identifier}", timeout=aiohttp.ClientTimeout(total=15)) as r:
@@ -177,6 +192,49 @@ def get_int(d, key, default=0):
 def clean_docs(docs):
     return [d for d in docs if gv(d, "identifier")]
 
+# ─── Quality filter: drop obvious junk (theme songs, episodes, promos) ────
+JUNK_KEYWORDS = [
+    "theme song", "opening song", "ending song", "opening theme", "ending theme",
+    "episode", "promo", "trailer", "teaser", "compilation", "mashup", "amv",
+    "fan made", "fanmade", "tribute", "reaction", "unboxing", "review",
+    "highlights", "clip", "scene only", "short film", "song video", "music video",
+]
+GENERIC_TITLES = {
+    "anime", "anime movies", "anime movie", "bollywood", "hollywood", "south",
+    "kdrama", "k-drama", "korean drama", "movies", "movie", "collection",
+}
+
+def runtime_seconds(val):
+    val = str(val).strip()
+    if not val:
+        return None
+    try:
+        parts = val.split(":")
+        if len(parts) == 3:
+            h, m, s = parts
+            return int(h) * 3600 + int(m) * 60 + int(float(s))
+        if len(parts) == 2:
+            m, s = parts
+            return int(m) * 60 + int(float(s))
+        return int(float(val))
+    except Exception:
+        return None
+
+def is_junk(doc):
+    title = str(gv(doc, "title", "")).strip().lower()
+    if not title or title in GENERIC_TITLES:
+        return True
+    for kw in JUNK_KEYWORDS:
+        if kw in title:
+            return True
+    rt = runtime_seconds(gv(doc, "runtime", ""))
+    if rt is not None and rt < 300:  # under 5 minutes - not a real movie/episode
+        return True
+    return False
+
+def filter_quality(docs):
+    return [d for d in docs if not is_junk(d)]
+
 # ─── Message formatting ─────────────────────────────
 def format_movie_card(doc):
     title = html.escape(str(gv(doc, "title", "Untitled")))
@@ -218,6 +276,23 @@ def build_results_keyboard(docs, query, page, total):
         callback_data="noop"))
     if (page + 1) * RESULTS_PER_PAGE < total:
         nav.append(InlineKeyboardButton("Next", callback_data=f"page:{page + 1}:{token}"))
+    if nav:
+        buttons.append(nav)
+    return InlineKeyboardMarkup(buttons)
+
+def build_category_keyboard(docs, cat_key, page, has_more):
+    buttons = []
+    for d in docs:
+        title = str(gv(d, "title", "Untitled"))[:45]
+        token = cache_ident(gv(d, "identifier"))
+        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{token}")])
+
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("Prev", callback_data=f"cat:{cat_key}:{page - 1}"))
+    nav.append(InlineKeyboardButton(f"Page {page + 1}", callback_data="noop"))
+    if has_more:
+        nav.append(InlineKeyboardButton("Next", callback_data=f"cat:{cat_key}:{page + 1}"))
     if nav:
         buttons.append(nav)
     return InlineKeyboardMarkup(buttons)
@@ -310,12 +385,10 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
         return
     try:
         async with aiohttp.ClientSession() as session:
-            data, used_fallback = await category_search(session, cat_key, page=page, rows=RESULTS_PER_PAGE)
-        docs = clean_docs(data.get("response", {}).get("docs", []))
-        total = data.get("response", {}).get("numFound", 0)
+            docs, has_more, used_fallback = await category_search(session, cat_key, page=page, rows=RESULTS_PER_PAGE)
     except Exception as e:
         log.error(f"Category error ({cat_key}): {e}")
-        text, kb = "Could not fetch this category right now. Please try again.", None
+        text = "Could not fetch this category right now. Please try again."
         if edit:
             await update_or_query.edit_message_text(text)
         else:
@@ -331,7 +404,7 @@ async def _run_category(update_or_query, cat_key, page=0, edit=False):
         return
 
     try:
-        keyboard = build_results_keyboard(docs, f"catq:{cat_key}:{page}", page, min(total, MAX_RESULTS))
+        keyboard = build_category_keyboard(docs, cat_key, page, has_more)
         header = cat["label"]
         if used_fallback:
             header += " (not enough Hindi-dubbed titles - showing original language)"
