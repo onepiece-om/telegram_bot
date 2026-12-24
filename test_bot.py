@@ -67,7 +67,7 @@ class Network(BaseRequest):
             result = {"user": USER, "status": "member" if self.member else "left"}
         elif name == "copyMessage":
             result = {"message_id": 35}
-        elif name in ("sendPhoto", "sendVideo"):
+        elif name in ("sendPhoto", "sendVideo", "sendInvoice"):
             result = {**BASE, "chat": CHAT, "from": SELF}
         elif name in ("sendMessage", "editMessageText"):
             result = {
@@ -625,6 +625,16 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await self.say(16, "/exit")
         self.assertNotIn(16, self.room.users)
 
+    def test_countdown_rounding_at_second_boundaries(self):
+        import random_chat as rc
+
+        p = rc.Entry(16, started=86.642707087)
+        for elapsed in range(61):
+            with patch("random_chat.now", return_value=p.started + elapsed):
+                self.assertEqual(rc.seconds_left(p), 60 - elapsed)
+        with patch("random_chat.now", return_value=p.started + 59.9999999):
+            self.assertEqual(rc.seconds_left(p), 1)
+
     async def test_early_media_timer(self):
         await self.pair()
         a, b = self.room.users[16], self.room.users[17]
@@ -970,3 +980,194 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(a.peer, 17)
             await self.say(17, "/exit")
             self.assertFalse(self.room.users)
+
+    async def checkout_link(self, payload, uid=16, amount=1, currency="XTR", qid="pc1"):
+        method, body = await self.send(
+            pre_checkout_query={
+                "id": qid,
+                "from": {**USER, "id": uid},
+                "currency": currency,
+                "total_amount": amount,
+                "invoice_payload": payload,
+            }
+        )
+        self.assertEqual(method, "answerPreCheckoutQuery")
+        return body["ok"]
+
+    async def pay_link(self, payload, uid=16, charge="test-star-1", amount=1):
+        return await self.say(
+            uid,
+            successful_payment={
+                "currency": "XTR",
+                "total_amount": amount,
+                "invoice_payload": payload,
+                "telegram_payment_charge_id": charge,
+                "provider_payment_charge_id": "",
+            },
+        )
+
+    async def link_invoice(self, url="https://example.com/video?a=1&b=2"):
+        method, p = await self.say(
+            16, url, entities=[{"type": "url", "offset": 0, "length": len(url)}]
+        )
+        self.assertEqual(method, "sendInvoice")
+        self.assertEqual(p["chat_id"], 16)
+        self.assertEqual(p["currency"], "XTR")
+        self.assertEqual([item["amount"] for item in p["prices"]], [1])
+        self.assertNotIn(url, p["payload"])
+        return p["payload"]
+
+    async def test_one_star_one_link(self):
+        await self.pair()
+        n = len(self.net.calls)
+        url = "https://example.com/video?a=1&b=2"
+        payload = await self.link_invoice(url)
+        self.assertFalse(await self.checkout_link(payload, uid=17))
+        self.assertFalse(await self.checkout_link(payload, amount=2))
+        self.assertFalse(await self.checkout_link(payload, currency="INR"))
+        self.assertTrue(await self.checkout_link(payload))
+        self.assertFalse(await self.checkout_link(payload, qid="another"))
+        self.assertFalse(any(p.get("chat_id") == 17 for m, p in self.net.calls[n:]))
+        await self.pay_link(payload)
+        await self.pay_link(payload)
+        sent = [
+            p
+            for m, p in self.net.calls[n:]
+            if m == "sendMessage" and p["chat_id"] == 17
+        ]
+        self.assertEqual([p["text"] for p in sent], [url])
+        self.assertTrue(sent[0]["protect_content"])
+        self.assertFalse(await self.checkout_link(payload))
+        other = await self.link_invoice(url)
+        self.assertNotEqual(payload, other)
+        self.assertEqual((await self.say(16, "Hi again"))[1]["chat_id"], 17)
+        self.assertNotIn(
+            url, str(self.room.db.execute("SELECT * FROM link_receipts").fetchall())
+        )
+
+    async def test_new_match_does_not_receive_paid_link(self):
+        await self.pair()
+        payload = await self.link_invoice()
+        self.assertTrue(await self.checkout_link(payload))
+        await self.say(16, "/exit")
+        await self.register(18)
+        await self.register(16)
+        n = len(self.net.calls)
+        await self.pay_link(payload)
+        await self.pay_link(payload)
+        self.assertEqual(
+            [p["user_id"] for m, p in self.net.calls[n:] if m == "refundStarPayment"],
+            [16],
+        )
+        self.assertFalse(any(p.get("chat_id") == 18 for _, p in self.net.calls[n:]))
+        self.assertIn("refunded", (await self.say(16, "/paysupport"))[1]["text"])
+
+    async def test_link_restrictions(self):
+        await self.pair()
+        for t in (
+            "https://t.me/person",
+            "@somebody",
+            "https://one.org https://two.org",
+            "user@example.com",
+            "www.example.com@other.com",
+            "1234567890",
+        ):
+            method, p = await self.say(16, t)
+            self.assertEqual((method, p["chat_id"]), ("sendMessage", 16))
+        self.assertEqual(
+            (
+                await self.say(
+                    16,
+                    "here",
+                    entities=[
+                        {
+                            "type": "text_link",
+                            "offset": 0,
+                            "length": 4,
+                            "url": "https://example.com",
+                        }
+                    ],
+                )
+            )[1]["chat_id"],
+            16,
+        )
+
+    async def test_link_expiry_and_replacement(self):
+        await self.pair()
+        original = await self.link_invoice()
+        newer = await self.link_invoice("www.example.org")
+        self.assertFalse(await self.checkout_link(original))
+        self.room.users[16].offer.expires -= 301
+        self.assertFalse(await self.checkout_link(newer))
+        self.assertIn("1 Telegram Star", (await self.say(16, "/terms"))[1]["text"])
+
+    async def test_payment_support_and_refund(self):
+        await self.pair()
+        payload = await self.link_invoice()
+        await self.checkout_link(payload)
+        await self.pay_link(payload)
+        self.assertIn("not found", (await self.say(17, "/paysupport 1"))[1]["text"])
+        self.assertIn("saved", (await self.say(16, "/paysupport 1"))[1]["text"])
+        self.assertIn("Admin access", (await self.say(16, "/payrefund 1"))[1]["text"])
+        self.assertIn("user 16", (await self.say(15, "/payissues"))[1]["text"])
+        await self.say(15, "/payrefund 1")
+        await self.say(15, "/payrefund 1")
+        self.assertEqual(
+            len([1 for m, p in self.net.calls if m == "refundStarPayment"]), 1
+        )
+        self.assertIn("refunded", (await self.say(16, "/paysupport"))[1]["text"])
+
+    async def test_paid_link_failed_delivery(self):
+        from telegram.error import Forbidden
+
+        await self.pair()
+        payload = await self.link_invoice()
+        await self.checkout_link(payload)
+        send = self.room.say
+
+        async def fail(uid, *args):
+            if uid == 17:
+                raise Forbidden("Blocked")
+            return await send(uid, *args)
+
+        with patch.object(self.room, "say", side_effect=fail):
+            await self.pay_link(payload)
+        self.assertEqual([m for m, _ in self.net.calls].count("refundStarPayment"), 1)
+        self.assertIsNone(self.room.users[16].offer)
+
+    async def test_missing_checkout_or_wrong_receipt(self):
+        await self.pair()
+        payload = await self.link_invoice()
+        n = len(self.net.calls)
+        await self.pay_link(payload)
+        self.assertTrue(await self.checkout_link(payload))
+        await self.pay_link(payload, charge="wrong-price", amount=2)
+        self.assertFalse(any(p.get("chat_id") == 17 for _, p in self.net.calls[n:]))
+        self.assertEqual([m for m, _ in self.net.calls].count("refundStarPayment"), 2)
+
+    async def test_failed_refund_requires_admin(self):
+        from telegram.error import TelegramError
+
+        await self.pair()
+        payload = await self.link_invoice()
+        await self.checkout_link(payload)
+        await self.say(16, "/exit")
+        with patch.object(
+            type(self.room.bot),
+            "refund_star_payment",
+            side_effect=TelegramError("offline"),
+        ):
+            await self.pay_link(payload)
+        self.assertIn("refund_pending", (await self.say(15, "/payissues"))[1]["text"])
+        await self.say(15, "/payrefund 1")
+        self.assertIn("refunded", (await self.say(16, "/paysupport"))[1]["text"])
+        self.assertIn("No open", (await self.say(15, "/payissues"))[1]["text"])
+
+    async def test_chat_text_stays_free_after_link(self):
+        await self.pair()
+        await self.link_invoice()
+        method, body = await self.say(16, "Hello")
+        self.assertEqual(
+            (method, body["chat_id"], body["text"]), ("sendMessage", 17, "Hello")
+        )
+        self.assertFalse(self.room.users[16].allow)

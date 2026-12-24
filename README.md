@@ -28,6 +28,15 @@ Private chat mein **Start** dabayein. Active Random Chat ko chhodne ke liye /exi
 5. /exit se dono sides ko exit message aur duration dikhenge. /block se rematch band. /report se block aur report save hoti hai. Reason button optional hai. Last partner ke liye 30 minutes tak, agla match ya restart hone se pehle, exit message par Block aur Report available hain. Active chat mein /menu, /start aur /chat current match ko nahi badalte. Block aur Report current conversation ko turant end karte hain.
 6. Bot Telegram profile forward nahi karta. Text aur file IDs ko Telegram Bot API ke through relay karta hai. File contents, metadata aur self-entered details identify kar sakte hain. No end-to-end secrecy. Do not share personal or intimate content. Contact filtering is approximate. The bot does not automatically screen images or video.
 
+### Link sharing and Telegram Stars
+
+- In an active Random Chat, send one visible website address by itself. The bot sends the sender a private invoice for **1 Telegram Star (XTR)**. Only a verified payment sends that link to the same partner. The next URL needs a new payment. Ordinary messages and matches remain free.
+- A new unpaid invoice replaces the previous one. Invoices expire after five minutes or at the end of the match. A checkout in progress gets a short grace period for Telegram's payment confirmation. Payment never changes media consent.
+- Use a standard HTTP or HTTPS address with a domain name. The bot adds HTTPS to a bare domain. Links hidden under text, multiple links, links in media captions, Telegram and WhatsApp contact domains are blocked. Filters are approximate. The bot does not verify website safety or follow links.
+- Set TELEGRAM_BOT_TOKEN and ADMIN_IDS, use persistent SQLite storage and run one polling process. No additional payment provider token is needed. Check /terms and /paysupport in private. Before taking real payments, test with two adult accounts in the [Telegram test environment](https://core.telegram.org/bots/payments-stars). These automated tests simulate Telegram payments.
+- Pending links stay in memory. Telegram charge IDs, payer IDs, timestamps, support requests and delivery states are stored in SQLite. If payment arrives after the match has closed, after a restart or if sending fails, the bot requests a refund. A process interruption during delivery can leave a receipt in processing. Check Telegram before issuing a manual refund.
+- Users can request review with `/paysupport 12` for receipt 12. Admins should check `/payissues` regularly. Use `/payrefund 12` to issue a real full refund, or `/payresolve 12` to close a reviewed issue. Failed refunds remain listed for follow-up. Support is manual.
+
 ### Operator setup
 
 - Set ADMIN_IDS to trusted numeric Telegram user IDs before public use. Admin commands work in private: /reports shows the latest 15 open reports, /ban USER_ID disconnects a user and disables their random chat, /unban USER_ID restores it, /resolve REPORT_NUMBER marks an item reviewed. Reports are stored for manual review. There is no automatic human moderation or external abuse notification.

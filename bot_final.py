@@ -27,12 +27,14 @@ from telegram.ext import (
     CommandHandler,
     InlineQueryHandler,
     MessageHandler,
+    PreCheckoutQueryHandler,
     filters,
 )
 
 import channel
 import display
 import hub
+import link_payments
 import random_chat
 import sources as src
 
@@ -303,7 +305,7 @@ async def command(update, ctx):
             "Random Chat · 18+ only\n"
             "Your match sees your chosen nickname, age, gender choice and the location you enter. They are self-reported. The bot sees Telegram IDs and processes messages. No end-to-end secrecy. "
             "Profiles and matches are temporary. Reports, blocks and bans retain IDs in the operator database. An underage entry creates a 24-hour restriction. Telegram may retain messages. "
-            "This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services."
+            "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services."
         )
     elif name == "about":
         await update.message.reply_text(ABOUT)
@@ -638,6 +640,8 @@ COMMANDS = {
     "chat": "Random chat · 18+",
     "exit": "Leave chat or queue",
     "media": "Manage chat media permission",
+    "terms": "Link sharing terms",
+    "paysupport": "Link payments and refund requests",
     "block": "Block a chat partner",
     "report": "Report and block a partner",
     "stop": "Exit and return home",
@@ -717,6 +721,7 @@ def build(token, request=None):
     if request:
         builder.request(request).get_updates_request(request)
     app = builder.build()
+    app.add_handler(PreCheckoutQueryHandler(link_payments.precheckout), group=-1)
     app.add_handler(
         MessageHandler(
             filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, random_chat.guard
@@ -771,6 +776,7 @@ if __name__ == "__main__":
             "channel_post",
             "edited_channel_post",
             "callback_query",
+            "pre_checkout_query",
             "inline_query",
         ],
         drop_pending_updates=False,

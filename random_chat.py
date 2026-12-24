@@ -18,6 +18,7 @@ from telegram.ext import ApplicationHandlerStop
 
 import channel
 import hub
+import link_payments
 
 WAIT = 600
 IDLE = 1200
@@ -119,6 +120,7 @@ class Entry:
     status: str = ""
     retry_after: float = 0
     wait_id: int = 0
+    offer: link_payments.Offer | None = field(default=None, repr=False)
     timer_id: int = 0
     timer_task: asyncio.Task | None = field(default=None, repr=False, compare=False)
     sent: deque = field(default_factory=deque)
@@ -155,7 +157,11 @@ def gender_buttons(sid):
 
 
 def seconds_left(p):
-    return max(0, math.ceil(p.started + DELAY - now()))
+    remaining = p.started + DELAY - now()
+    if remaining <= 0:
+        return 0
+    # Ignore floating-point noise at integer seconds, but never unlock early.
+    return max(1, math.ceil(round(remaining, 6)))
 
 
 def timer_text(remaining):
@@ -197,6 +203,7 @@ class Room:
     def __init__(self, bot, db):
         self.bot = bot
         self.db = db
+        self.links = link_payments.LinkPayments(self)
         self.users = {}
         self.last = {}
         self.exit_messages = {}
@@ -327,7 +334,7 @@ class Room:
                 uid,
                 "Your chat profile\n\n"
                 + profile(p)
-                + "\n\nOnly join if you are 18+ and agree to share these details with each match. No harassment, explicit content or contact sharing. Blocks and reports store account IDs. Photos and videos require mutual consent after 60s.",
+                + "\n\nOnly join if you are 18+ and agree to share these details with each match. No harassment, explicit content or contact sharing. Blocks and reports store account IDs. Photos and videos require mutual consent after 60s. Web links cost 1 Star each. /terms",
                 K(
                     [
                         [key("I am 18+ · Find partner", "join", p.sid)],
@@ -672,6 +679,18 @@ class Room:
             return
         if msg.text:
             text = scrub(msg.text)
+            url = link_payments.web_link(text, msg.entities)
+            if url:
+                await self.links.offer(p, url)
+                return
+            if any(e.type in ("url", "text_link") for e in msg.entities) or re.search(
+                r"https?://|www\.|[a-z0-9-]+\.[a-z]{2,}", text, re.IGNORECASE
+            ):
+                await self.say(
+                    p.uid,
+                    "Links cost 1 Telegram Star each. Send one visible web address by itself. Contact links and hidden links are blocked.",
+                )
+                return
             if (
                 not text
                 or len(text) > 1500
@@ -738,6 +757,8 @@ class Room:
         for uid, p in list(self.users.items()):
             if self.users.get(uid) != p:
                 continue
+            if p.offer and p.offer.expires <= time.monotonic():
+                p.offer = None
             if now() - p.seen >= (IDLE if p.phase == "active" else WAIT):
                 await self.leave(uid, "Chat closed due to inactivity.")
                 if p.phase == "active":
@@ -844,6 +865,22 @@ class Room:
             return False
         query = update.callback_query
         msg = update.message
+        if (
+            msg
+            and msg.forward_origin
+            and (msg.successful_payment or msg.refunded_payment)
+        ):
+            return True
+        if msg and msg.successful_payment:
+            await self.links.paid(uid, msg.successful_payment)
+            return True
+        if msg and msg.refunded_payment:
+            with self.db:
+                self.db.execute(
+                    "UPDATE link_receipts SET state='refunded',support=0 WHERE uid=? AND charge=?",
+                    (uid, msg.refunded_payment.telegram_payment_charge_id),
+                )
+            return True
         p = self.users.get(uid)
         flow = hub.state_for(update, ctx)
         text = (msg.text or "").strip() if msg else ""
@@ -876,6 +913,9 @@ class Room:
         elif text.startswith("/"):
             head, _, arg = text.partition(" ")
             act = head.split("@")[0][1:].lower()
+            if act in ("paysupport", "terms", "payissues", "payrefund", "payresolve"):
+                await self.links.command(uid, act, arg.strip())
+                return True
             if act in ("reports", "ban", "unban", "resolve"):
                 await self.moderate(uid, act, arg.strip())
                 return True
