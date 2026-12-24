@@ -1,841 +1,777 @@
-from __future__ import annotations
-import os
-import re
-import html
-import hashlib
-import logging
-import threading
-import traceback
+"""Multi Bot. Run python bot_final.py after setting environment variables."""
+
 import asyncio
+import logging
+import os
+import random
+import secrets
+import threading
+import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import aiohttp
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputTextMessageContent, BotCommand, MenuButtonCommands
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, InlineQueryHandler, MessageHandler, filters
+from telegram import (
+    BotCommand,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    MenuButtonCommands,
+    Update,
+)
+from telegram import InlineKeyboardButton as B
+from telegram import InlineKeyboardMarkup as Markup
+from telegram.error import BadRequest, TelegramError
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    InlineQueryHandler,
+    MessageHandler,
+    filters,
+)
 
-# ─── Configuration ───────────────────────────────────────────────
-# Both read from environment variables (set these in Render's Environment tab).
-# TMDB_API_KEY is optional - get a free one at https://www.themoviedb.org/settings/api
-# If left unset, the bot just skips the TMDB fallback and only uses Archive.org.
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
-YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "")
-YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
-TMDB_BASE_URL = "https://api.themoviedb.org/3"
-POSTER_BASE_URL = "https://image.tmdb.org/t/p/w500"
-ARCHIVE_SEARCH = "https://archive.org/advancedsearch.php"
-ARCHIVE_META = "https://archive.org/metadata/"
-ARCHIVE_THUMB = "https://archive.org/services/img/"
-DEFAULT_COUNTRY = "IN"  # Set to "US" if you want US streaming providers
+import channel
+import display
+import hub
+import random_chat
+import sources as src
 
-RESULTS_PER_PAGE = 5
-MAX_RESULTS = 25
-
-# ─── Quality thresholds ─────────────────────────────
-MIN_RUNTIME_SECONDS = 40 * 60          # 40 minutes minimum
-MIN_DOWNLOADS = 50                     # ignore low-popularity junk
-MIN_FILE_SIZE_MB = 600                 # prefer files at least this big (falls back if none qualify)
-
-JUNK_KEYWORDS = [
-    "theme song", "opening song", "ending song", "opening theme", "ending theme",
-    "episode", "promo", "trailer", "teaser", "compilation", "mashup", "amv",
-    "fan made", "fanmade", "tribute", "reaction", "unboxing", "review",
-    "highlights", "clip", "scene only", "short film", "song video", "music video",
-    "ost", "soundtrack", "behind the scenes", "bts", "interview", "making of",
-    "deleted scene", "featurette", "preview", "sample", "demo", "test",
-    "recap", "summary", "explained", "theory", "reaction video",
-    # --- CAM QUALITY KEYWORDS ---
-    "cam", "camrip", "ts", "tsrip", "hdcam", "predvd", "dvdscr", "r5", "tc", "telecine"
-]
-
-GENERIC_TITLES = {
-    "anime", "anime movies", "anime movie", "bollywood", "hollywood", "south",
-    "kdrama", "k-drama", "korean drama", "movies", "movie", "collection",
-    "films", "film", "series", "drama", "show", "cinema",
-}
-
-CATEGORIES = {
-    "bollywood": {
-        "label": "Bollywood",
-        "hindi": '(collection:(bollywood) OR subject:("bollywood") OR subject:("hindi film") OR subject:("hindi movie") OR subject:("hindi cinema")) AND language:(hin OR hindi)',
-        "fallback": '(collection:(bollywood) OR subject:("bollywood") OR subject:("hindi film") OR subject:("hindi movie") OR subject:("hindi cinema"))',
-    },
-    "hollywood": {
-        "label": "Hollywood",
-        "hindi": '(collection:(feature_films) OR collection:(movies) OR subject:("feature film")) AND (subject:("hindi dubbed") OR subject:("hindi dub") OR language:(hin OR hindi))',
-        "fallback": '(collection:(feature_films) OR collection:(movies) OR subject:("feature film"))',
-    },
-    "south": {
-        "label": "South",
-        "hindi": '(subject:("telugu") OR subject:("tamil") OR subject:("malayalam") OR subject:("kannada")) AND (subject:("hindi dubbed") OR language:(hin OR hindi))',
-        "fallback": '(subject:("telugu") OR subject:("tamil") OR subject:("malayalam") OR subject:("kannada"))',
-    },
-    "kdrama": {
-        "label": "K-Drama",
-        "hindi": '(collection:(korean_drama) OR subject:("kdrama") OR subject:("korean drama") OR subject:("korean movie")) AND (subject:("hindi dubbed") OR language:(hin OR hindi))',
-        "fallback": '(collection:(korean_drama) OR subject:("kdrama") OR subject:("korean drama") OR subject:("korean movie"))',
-    },
-    "anime": {
-        "label": "Anime",
-        "hindi": '(collection:(anime) OR subject:("anime") OR subject:("anime movie")) AND (subject:("hindi dubbed") OR language:(hin OR hindi))',
-        "fallback": '(collection:(anime) OR subject:("anime") OR subject:("anime movie"))',
-    },
-}
-
-# ─── Logging & Caching ───────────────────────────────────────────
-logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
-log = logging.getLogger("moviebot")
+SIZE = 5
+MENU = "Send a title or choose a category."
+HELP = """Multi Bot
+/start or /menu · Choose a section
+/videos · Search your channels and online sources
+/study · Topic notes, books, videos and papers
+/jobs · Choose a job type
+/govt · Government notices
+/private · Company jobs
+/chat · Random Chat · 18+ · /exit to leave, /media for consent
 
-QUERY_CACHE = {}
-IDENT_CACHE = {}
+Search videos
+Send a title or use /find followed by a title. In private chat, channel matches appear first. Use All, Channel or Online to filter results.
 
-def cache_query(query):
-    token = hashlib.md5(query.encode()).hexdigest()[:8]
-    QUERY_CACHE[token] = query
+Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Add a title after any category. Use /all for unrestricted video types.
+
+/channel name searches connected channels only in private chat.
+/online name searches the web sources only.
+/random picks a video. /popular shows Archive titles.
+/videos opens all categories. /id shows your user ID.
+
+Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
+ABOUT = "Multi Bot · Videos, Padhai, Jobs and opt-in adult Random Chat. /privacy for chat data. Video search · Internet Archive, optional YouTube and TMDB, plus connected channels. Streaming data via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB."
+ALIASES = {
+    "series": "shows",
+    "tv": "shows",
+    "movie": "movies",
+    "padhai": "study",
+    "job": "jobs",
+    "sarkari": "govt",
+    "documentaries": "docs",
+    "clips": "shorts",
+    "episode": "episodes",
+}
+sessions = OrderedDict()
+
+
+def button(label, action):
+    return B(label, callback_data=action)
+
+
+def rows_of_two(buttons):
+    return [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+
+
+def menu(page=0):
+    if page == 0:
+        return Markup(
+            [
+                [button("Movies", "cat:movies"), button("TV & series", "cat:shows")],
+                [
+                    button("My channels", "cat:channel"),
+                    button("Popular", "cat:popular"),
+                ],
+                [button("All categories ›", "more:1"), button("Main menu", "menu")],
+            ]
+        )
+    choices = [button(label, "cat:" + key) for key, (label, _) in src.TYPES.items()] + [
+        button("Random", "cat:random")
+    ]
+    start = (page - 1) * 8
+    nav = [button("‹ Back", "more:" + str(page - 1))]
+    if page * 8 < len(choices):
+        nav.append(button("More ›", "more:" + str(page + 1)))
+    return Markup(
+        rows_of_two(choices[start : start + 8]) + [nav, [button("Main menu", "menu")]]
+    )
+
+
+def result_rows(state, scope):
+    if state.get("flat"):
+        return [(i, display.compact(d), None, "") for i, d in enumerate(state["items"])]
+    return display.grouped(state["items"], state.get("term", ""), scope)
+
+
+def save(ctx, update, **values):
+    now = time.monotonic()
+    while sessions and (
+        len(sessions) >= 400 or next(iter(sessions.values()))["expires"] < now
+    ):
+        sessions.popitem(last=False)
+    token = secrets.token_hex(6)
+    sessions[token] = dict(
+        values,
+        expires=now + 1800,
+        user=update.effective_user.id,
+        chat=update.effective_chat.id,
+    )
     return token
 
-def lookup_query(token): return QUERY_CACHE.get(token)
 
-def cache_ident(identifier):
-    token = hashlib.md5(identifier.encode()).hexdigest()[:10]
-    IDENT_CACHE[token] = identifier
-    return token
+def label(d):
+    text = d["title"]
+    if d.get("source") == "Channel":
+        text += " · " + d["info"]
+    if d.get("year"):
+        text += f" ({d['year']})"
+    return text
 
-def lookup_ident(token): return IDENT_CACHE.get(token)
 
-# ─── Health-check server (for deployment) ────────────────────────
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.end_headers()
-        self.wfile.write(b"OK - movie bot is running")
-    def log_message(self, *args): pass
-
-def run_health_server():
-    port = int(os.environ.get("PORT", 10000))
-    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
-
-# ─── Archive.org Helpers ─────────────────────────────────────────
-def gv(d, key, default=""):
-    val = d.get(key)
-    if isinstance(val, list): val = val[0] if val else ""
-    if val in (None, ""): return default
-    return val
-
-def get_int(d, key, default=0):
-    val = d.get(key)
-    try: return int(val) if val is not None else default
-    except (ValueError, TypeError): return default
-
-def clean_docs(docs):
-    return [d for d in docs if gv(d, "identifier")]
-
-def runtime_seconds(val):
-    val = str(val).strip()
-    if not val: return None
-    try:
-        parts = val.split(":")
-        if len(parts) == 3: return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(float(parts[2]))
-        if len(parts) == 2: return int(parts[0]) * 60 + int(float(parts[1]))
-        return int(float(val))
-    except Exception: return None
-
-def is_junk(doc):
-    title = str(gv(doc, "title", "")).strip().lower()
-    if not title or title in GENERIC_TITLES: return True
-    for kw in JUNK_KEYWORDS:
-        if kw in title: return True
-    rt = runtime_seconds(gv(doc, "runtime", ""))
-    if rt is not None and rt < MIN_RUNTIME_SECONDS: return True
-    downloads = get_int(doc, "downloads", 0)
-    if downloads < MIN_DOWNLOADS: return True
-    return False
-
-def filter_quality(docs):
-    return [d for d in docs if not is_junk(d)]
-
-def truncate(text, limit=300):
-    if not text: return ""
-    text = str(text)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit] + "..." if len(text) > limit else text
-
-def find_mp4_files(metadata):
-    """Extract playable video files, largest (highest quality) first.
-    Prefers files at or above MIN_FILE_SIZE_MB; if none meet that bar,
-    falls back to whatever's available so results aren't empty."""
-    files = metadata.get("files", [])
-    mp4s = []
-    for f in files:
-        name = f.get("name") or ""
-        fmt = f.get("format") or ""
-        if not name: continue
-        if fmt in ("MPEG4", "h.264", "H.264", "512Kb MPEG4", "Matroska") or name.lower().endswith((".mp4", ".mkv")):
-            size = f.get("size") or "0"
-            try:
-                size_mb = int(size) / (1024 * 1024)
-                size_str = f"{size_mb:.0f} MB" if size_mb > 1 else f"{int(size)/1024:.0f} KB"
-            except Exception:
-                size_str = ""; size_mb = 0
-            mp4s.append({"name": name, "size": size_str, "size_mb": size_mb})
-    mp4s.sort(key=lambda x: x["size_mb"], reverse=True)
-    quality_mp4s = [m for m in mp4s if m["size_mb"] >= MIN_FILE_SIZE_MB]
-    return quality_mp4s if quality_mp4s else mp4s
-
-async def archive_metadata(session, identifier):
-    async with session.get(f"{ARCHIVE_META}{identifier}", timeout=aiohttp.ClientTimeout(total=15)) as r:
-        if r.status != 200:
-            return None
-        return await r.json()
-
-# ─── TMDB API (fallback for titles not on Archive.org) ───────────
-async def tmdb_search(session, query):
-    if not TMDB_API_KEY: return None
-    url = f"{TMDB_BASE_URL}/search/movie"
-    params = {"api_key": TMDB_API_KEY, "query": query, "include_adult": "false"}
-    try:
-        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=10)) as r:
-            r.raise_for_status()
-            data = await r.json()
-            if data.get('results'):
-                movie = data['results'][0]
-                return {
-                    "title": movie.get("title", "Untitled"),
-                    "year": movie.get("release_date", "")[:4] if movie.get("release_date") else "",
-                    "description": movie.get("overview", ""),
-                    "poster": f"{POSTER_BASE_URL}{movie.get('poster_path')}" if movie.get('poster_path') else None,
-                    "rating": movie.get("vote_average", "N/A"),
-                    "tmdb_id": movie.get("id"),
-                }
-    except Exception as e:
-        log.error(f"TMDB search error: {e}")
-    return None
-
-async def get_tmdb_streaming_providers(session, tmdb_id):
-    if not TMDB_API_KEY or not tmdb_id: return ""
-    url = f"{TMDB_BASE_URL}/movie/{tmdb_id}/watch/providers"
-    params = {"api_key": TMDB_API_KEY}
-    try:
-        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=8)) as r:
-            data = await r.json()
-            results = data.get("results", {})
-            country_data = results.get(DEFAULT_COUNTRY) or results.get("US")
-            if not country_data: return ""
-
-            lines = []
-            if "flatrate" in country_data:
-                names = html.escape(", ".join(p['provider_name'] for p in country_data['flatrate']))
-                lines.append(f"\U0001F4FA <b>Watch on subscription:</b> {names}")
-            if "rent" in country_data:
-                names = html.escape(", ".join(p['provider_name'] for p in country_data['rent']))
-                lines.append(f"\U0001F39F <b>Rent:</b> {names}")
-            if "buy" in country_data:
-                names = html.escape(", ".join(p['provider_name'] for p in country_data['buy']))
-                lines.append(f"\U0001F4BE <b>Buy:</b> {names}")
-            return "\n".join(lines)
-    except Exception as e:
-        log.warning(f"TMDB providers error: {e}")
-        return ""
-
-async def send_tmdb_card(chat, movie, session):
-    """Sends a standalone card for a TMDB-only result (nothing found on
-    Archive.org) - shows poster, rating, and where it can be legally
-    streamed/rented/bought, with safe HTML and a caption-length guard."""
-    streaming_text = await get_tmdb_streaming_providers(session, movie.get("tmdb_id"))
-    stream_block = (
-        f"\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n{streaming_text}"
-        if streaming_text else
-        "\n<i>Not currently listed on legal streaming platforms.</i>"
-    )
-    text = (
-        f"\U0001F3AC <b>{html.escape(movie['title'])}</b> ({movie.get('year', 'N/A')})\n"
-        f"\u2B50 Rating: <b>{movie.get('rating', 'N/A')}/10</b>\n\n"
-        f"\U0001F4DD {html.escape(truncate(movie.get('description', ''), 500))}"
-        f"{stream_block}"
-    )
-    if len(text) > 1024 and movie.get("poster"):
-        text = text[:1000] + "..."
-    if movie.get("poster"):
-        try:
-            await chat.send_photo(photo=movie["poster"], caption=text, parse_mode="HTML")
-            return
-        except Exception as e:
-            log.warning(f"TMDB poster send failed, falling back to text: {e}")
-    await chat.send_message(text, parse_mode="HTML", disable_web_page_preview=True)
-
-# ─── YouTube API (full movies uploaded legally by official channels) ─
-async def youtube_search_full_movies(session, query, max_results=5):
-    """Searches YouTube for full-length movies. videoDuration='long' only
-    returns videos over 20 minutes (filters out trailers/clips at the API
-    level), and we additionally require 'full movie' in the title and drop
-    anything matching our junk-keyword list, so results are the real thing."""
-    if not YOUTUBE_API_KEY:
-        return []
-    params = {
-        "part": "snippet",
-        "q": f"{query} full movie",
-        "type": "video",
-        "videoDuration": "long",
-        "maxResults": max_results,
-        "safeSearch": "moderate",
-        "key": YOUTUBE_API_KEY,
-    }
-    try:
-        async with session.get(YOUTUBE_SEARCH_URL, params=params, timeout=aiohttp.ClientTimeout(total=10)) as r:
-            r.raise_for_status()
-            data = await r.json()
-    except Exception as e:
-        log.error(f"YouTube search error: {e}")
-        return []
-
-    videos = []
-    for item in data.get("items", []):
-        snippet = item.get("snippet", {})
-        title = snippet.get("title", "")
-        low = title.lower()
-        if "full movie" not in low and "full film" not in low:
-            continue
-        if any(kw in low for kw in JUNK_KEYWORDS):
-            continue
-        video_id = item.get("id", {}).get("videoId")
-        if not video_id:
-            continue
-        thumbs = snippet.get("thumbnails", {})
-        thumb = (thumbs.get("high") or thumbs.get("default") or {}).get("url")
-        videos.append({
-            "title": title,
-            "video_id": video_id,
-            "channel": snippet.get("channelTitle", ""),
-            "thumbnail": thumb,
-            "description": snippet.get("description", ""),
-        })
-    return videos
-
-def format_youtube_card(video):
-    title = html.escape(video["title"])
-    channel = html.escape(video.get("channel", ""))
-    desc = html.escape(truncate(video.get("description", ""), 200))
-    lines = [f"<b>{title}</b>"]
-    if channel:
-        lines.append(f"Channel: {channel}")
-    if desc:
-        lines.append(f"\n{desc}")
-    lines.append(f"\n<a href=\"https://www.youtube.com/watch?v={video['video_id']}\">Watch on YouTube</a>")
-    return "\n".join(lines)
-
-# ─── Search Functions ────────────────────────────────────────────
-async def _run_search(session, q, page, rows, sort):
-    params = {
-        "q": q, "fl[]": "identifier,title,year,downloads,description,creator,runtime,collection",
-        "sort[]": sort, "rows": rows, "page": page, "output": "json",
-    }
-    async with session.get(ARCHIVE_SEARCH, params=params, timeout=aiohttp.ClientTimeout(total=15)) as r:
-        r.raise_for_status()
-        return await r.json()
-
-async def archive_search(session, query, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc"):
-    q = (
-        f'({query}) AND mediatype:(movies) '
-        f'AND -subject:(trailer) AND -subject:(promo) AND -subject:(teaser) '
-        f'AND -subject:(cam) AND -subject:(camrip) AND -subject:(hdcam) '
-        f'AND -subject:(episode) AND -subject:(ost)'
-    )
-    return await _run_search(session, q, page, rows, sort)
-
-async def category_search(session, cat_key, page=0, rows=RESULTS_PER_PAGE, sort="downloads desc", search_term=None):
-    cat = CATEGORIES[cat_key]
-    fetch_rows = rows * 10
-    fetch_page = (page * rows) // fetch_rows
-    offset_in_batch = (page * rows) % fetch_rows
-    term_clause = f'({search_term}) AND ' if search_term else ''
-
-    async def _search_and_slice(q):
-        data = await _run_search(session, q, fetch_page, fetch_rows, sort)
-        docs = filter_quality(clean_docs(data.get("response", {}).get("docs", [])))
-        page_docs = docs[offset_in_batch:offset_in_batch + rows]
-        raw_total = data.get("response", {}).get("numFound", 0)
-        has_more = (len(docs) > offset_in_batch + rows) or (raw_total > fetch_page * fetch_rows + fetch_rows)
-        return page_docs, has_more
-
-    hindi_q = f'{term_clause}({cat["hindi"]}) AND mediatype:(movies)'
-    page_docs, has_more = await _search_and_slice(hindi_q)
-    if page_docs: return page_docs, has_more, False
-
-    fallback_q = f'{term_clause}({cat["fallback"]}) AND mediatype:(movies)'
-    page_docs, has_more = await _search_and_slice(fallback_q)
-    if page_docs: return page_docs, has_more, True
-
-    if search_term:
-        plain_q = f'({search_term}) AND mediatype:(movies) AND -subject:(trailer) AND -subject:(cam)'
-        page_docs, has_more = await _search_and_slice(plain_q)
-        return page_docs, has_more, True
-
-    return page_docs, has_more, True
-
-async def enhanced_multi_search(session, query):
-    """Searches Archive.org, YouTube, and TMDB concurrently. Each source's
-    results are returned separately (never mixed into one list) so the
-    caller can show them in priority order: Archive.org (direct downloads)
-    first, then YouTube (watchable full movies), then TMDB (info + legal
-    streaming pointers) only if nothing playable was found."""
-    archive_task = archive_search(session, query, page=0, rows=RESULTS_PER_PAGE)
-    youtube_task = youtube_search_full_movies(session, query)
-    tmdb_task = tmdb_search(session, query)
-    archive_data, youtube_data, tmdb_data = await asyncio.gather(
-        archive_task, youtube_task, tmdb_task, return_exceptions=True)
-
-    archive_docs = []
-    if isinstance(archive_data, dict):
-        archive_docs = filter_quality(clean_docs(archive_data.get("response", {}).get("docs", [])))
-    youtube_videos = youtube_data if isinstance(youtube_data, list) else []
-    tmdb_movie = tmdb_data if isinstance(tmdb_data, dict) and tmdb_data else None
-    return archive_docs, youtube_videos, tmdb_movie
-
-# ─── Message Formatting ──────────────────────────────────────────
-def format_movie_card(doc):
-    title = html.escape(str(gv(doc, "title", "Untitled")))
-    year = gv(doc, "year", "")
-    creator = html.escape(str(gv(doc, "creator", "")))
-    downloads = get_int(doc, "downloads", 0)
-    desc = html.escape(truncate(gv(doc, "description", ""), 280))
-    identifier = gv(doc, "identifier", "")
-
-    lines = [f"<b>{title}</b>"]
-    meta_parts = []
-    if year: meta_parts.append(f"Year: {html.escape(str(year))}")
-    if creator: meta_parts.append(f"By: {creator[:60]}")
-    if downloads: meta_parts.append(f"{downloads:,} downloads")
-    if meta_parts: lines.append(" | ".join(meta_parts))
-    if desc: lines.append(f"\n{desc}")
-    lines.append(f"\n<a href=\"https://archive.org/details/{identifier}\">View on Archive.org</a>")
-    return "\n".join(lines)
-
-async def send_poster_card(chat, doc, reply_markup):
-    identifier = gv(doc, "identifier", "")
-    caption = format_movie_card(doc)
-    if len(caption) > 1024: caption = caption[:1000] + "..."
-    if identifier:
-        try:
-            await chat.send_photo(photo=f"{ARCHIVE_THUMB}{identifier}", caption=caption, parse_mode="HTML", reply_markup=reply_markup)
-            return
-        except Exception: pass
-    await chat.send_message(caption, parse_mode="HTML", disable_web_page_preview=True, reply_markup=reply_markup)
-
-async def safe_show_menu(query):
-    try: await query.edit_message_text("Pick a category:", reply_markup=category_menu_keyboard())
-    except Exception:
-        try: await query.message.delete()
-        except Exception: pass
-        await query.message.chat.send_message("Pick a category:", reply_markup=category_menu_keyboard())
-
-def build_results_keyboard(docs, query, page, total):
+def page_view(token, scope, page):
+    state = sessions[token]
+    selected = result_rows(state, scope)
+    pages = max(1, (len(selected) + SIZE - 1) // SIZE)
+    page = max(0, min(pages - 1, page))
+    batch = selected[page * SIZE : (page + 1) * SIZE]
+    text = state["heading"]
+    if selected:
+        text += f"\n{len(selected)} result" + ("s" if len(selected) != 1 else "")
     buttons = []
-    token = cache_query(query)
-    for d in clean_docs(docs):
-        title = str(gv(d, "title", "Untitled"))[:45]
-        ident_token = cache_ident(gv(d, "identifier"))
-        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{ident_token}")])
+    for idx, name, children, _ in batch:
+        action = "folder" if children else "open"
+        name = name if len(name) <= 40 else name[:38].rstrip() + "…"
+        buttons.append(
+            [
+                button(
+                    name + ("  ›" if children else ""),
+                    f"{action}:{token}:{idx}:{scope}:{page}",
+                )
+            ]
+        )
+    if not batch:
+        text += "\nNo matches. Try a shorter title or another category."
+    if state.get("failed") and scope != "channel":
+        text += "\nUnavailable: " + ", ".join(state["failed"])
+    if pages > 1:
+        nav = []
+        if page:
+            nav.append(button("‹ Prev", f"p:{token}:{scope}:{page - 1}"))
+        nav.append(button(f"{page + 1} / {pages}", "noop"))
+        if page + 1 < pages:
+            nav.append(button("Next ›", f"p:{token}:{scope}:{page + 1}"))
+        buttons.append(nav)
+    if state.get("switch"):
+        buttons.append(
+            [
+                button(("• " if scope == s else "") + name, f"p:{token}:{s}:0")
+                for s, name in [
+                    ("both", "All"),
+                    ("channel", "Channel"),
+                    ("online", "Online"),
+                ]
+            ]
+        )
+    if state.get("back"):
+        buttons.append([button("‹ Back", state["back"])])
+    if state.get("random"):
+        buttons.append([button("Another", "cat:random")])
+    buttons.append([button("Main menu", "menu")])
+    return text, Markup(buttons)
 
-    nav = []
-    if page > 0: nav.append(InlineKeyboardButton("Prev", callback_data=f"page:{page - 1}:{token}"))
-    nav.append(InlineKeyboardButton(f"{page + 1}/{max(1, (total + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE)}", callback_data="noop"))
-    if (page + 1) * RESULTS_PER_PAGE < total: nav.append(InlineKeyboardButton("Next", callback_data=f"page:{page + 1}:{token}"))
-    if nav: buttons.append(nav)
-    return InlineKeyboardMarkup(buttons)
 
-def build_category_keyboard(docs, cat_key, page, has_more, search_token=None):
-    buttons = []
-    for d in docs:
-        title = str(gv(d, "title", "Untitled"))[:45]
-        token = cache_ident(gv(d, "identifier"))
-        buttons.append([InlineKeyboardButton(title, callback_data=f"detail:{token}")])
+async def edit(msg, text, markup=None):
+    try:
+        await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+    except BadRequest as e:
+        if "message is not modified" not in str(e).lower():
+            raise
 
-    suffix = f":{search_token}" if search_token else ""
-    nav = []
-    if page > 0: nav.append(InlineKeyboardButton("Prev", callback_data=f"cat:{cat_key}:{page - 1}{suffix}"))
-    nav.append(InlineKeyboardButton(f"Page {page + 1}", callback_data="noop"))
-    if has_more: nav.append(InlineKeyboardButton("Next", callback_data=f"cat:{cat_key}:{page + 1}{suffix}"))
-    if nav: buttons.append(nav)
-    return InlineKeyboardMarkup(buttons)
 
-def category_menu_keyboard():
-    buttons = []
-    row = []
-    for key, cat in CATEGORIES.items():
-        row.append(InlineKeyboardButton(cat["label"], callback_data=f"cat:{key}:0"))
-        if len(row) == 2:
-            buttons.append(row)
-            row = []
-    if row: buttons.append(row)
-    return InlineKeyboardMarkup(buttons)
-
-def render_results_text(header, docs, page=0):
-    lines = [f"<b>{header}</b>\n"]
-    for i, d in enumerate(docs, 1):
-        title = html.escape(str(gv(d, "title", "Untitled")))
-        year = gv(d, "year", "")
-        year_str = f" ({year})" if year else ""
-        lines.append(f"{page * RESULTS_PER_PAGE + i}. <b>{title}</b>{year_str}")
-    lines.append("\nTap a title for details, stream & download links:")
-    return "\n".join(lines)
-
-# ─── Command Handlers ────────────────────────────────────────────
-async def cmd_start(update, ctx):
-    await update.message.reply_text(
-        "<b>Welcome to the High-Quality Movie Bot!</b>\n\n"
-        "Real, full-length content only - no cams, no trailers, no junk.\n"
-        "Hindi-audio results are shown first where available.\n\n"
-        "Pick a category below, or use /find to search by title.",
-        parse_mode="HTML", reply_markup=category_menu_keyboard())
-
-async def cmd_help(update, ctx):
-    await update.message.reply_text(
-        "<b>Bot Help</b>\n\n"
-        "Categories: Bollywood, Hollywood, South, K-Drama, Anime.\n"
-        "Hindi-audio content is tried first in every category.\n\n"
-        "<b>Commands:</b>\n"
-        "- /find &lt;title&gt; - Search by title\n"
-        "- /bollywood, /hollywood, /south, /kdrama, /anime - Browse a category\n"
-        "- /hollywood &lt;title&gt; - Search within a category\n"
-        "- /random - Get a random pick\n"
-        "- /popular - Most-downloaded titles\n\n"
-        "/find also automatically checks YouTube and TMDB if nothing is found on Archive.org.", parse_mode="HTML")
-
-async def cmd_about(update, ctx):
-    await update.message.reply_text(
-        "<b>High-Quality Movie Bot</b>\n\n"
-        "Powered by the Internet Archive, with TMDB as a fallback for legal streaming info. Strictly filters out CAM quality and junk files.",
-        parse_mode="HTML", disable_web_page_preview=True)
-
-async def cmd_find(update, ctx):
-    if not ctx.args:
-        await update.message.reply_text("Usage: <code>/find &lt;title&gt;</code>\nExample: <code>/find your name</code>", parse_mode="HTML")
+async def run_search(update, ctx, mode, term="", msg=None):
+    term = " ".join(term.split())[:150]
+    if msg is None:
+        msg = await update.message.reply_text("Searching…")
+    else:
+        await edit(msg, "Searching…")
+    is_private = update.effective_chat.type == "private"
+    if mode == "channel" and (not is_private or not channel.CHANNELS):
+        await edit(
+            msg,
+            "Open a private chat with the bot for channel results."
+            if not is_private
+            else "No channels connected. The owner can set CHANNEL_IDS.",
+            menu(),
+        )
         return
-    query = " ".join(ctx.args)
-    msg = await update.message.reply_text(f"\U0001F50D Searching for \u201c{html.escape(query)}\u201d...")
-    try:
-        async with aiohttp.ClientSession() as session:
-            docs, youtube_videos, tmdb_movie = await enhanced_multi_search(session, query)
-            if docs:
-                keyboard = build_results_keyboard(docs, query, 0, len(docs))
-                text = render_results_text(f"Results for \u201c{html.escape(query)}\u201d", docs)
-                await msg.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
-            elif youtube_videos:
-                buttons = [[InlineKeyboardButton(v["title"][:45], url=f"https://www.youtube.com/watch?v={v['video_id']}")] for v in youtube_videos]
-                text = f"<b>Found on YouTube for \u201c{html.escape(query)}\u201d</b>\n\nTap to watch:"
-                await msg.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(buttons))
-            elif tmdb_movie:
-                await msg.delete()
-                await send_tmdb_card(update.effective_chat, tmdb_movie, session)
+    key = mode if mode in src.TYPES else "all"
+    use_channel = (
+        is_private and bool(channel.CHANNELS) and mode not in ("online", "popular")
+    )
+    use_online = mode != "channel"
+    heading = {
+        "random": "Random pick",
+        "popular": "Popular on Archive",
+        "channel": "Channel videos",
+        "online": "Online videos",
+    }.get(mode, src.TYPES[key][0])
+    if term:
+        heading = term if mode in ("all", "find") else heading + " · " + term
+
+    async def local():
+        if not use_channel:
+            return []
+        return await channel.search(
+            ctx.bot_data["db"], ctx.bot, update.effective_user.id, key, term
+        )
+
+    async def web():
+        if not use_online:
+            return [], []
+        return await src.online(ctx.bot_data["session"], key, term, mode == "popular")
+
+    local_items, (web_items, failures) = await asyncio.gather(local(), web())
+    items = local_items + web_items
+    if mode == "random" and items:
+        items = [random.choice(items)]
+    token = save(
+        ctx,
+        update,
+        items=items,
+        term=term,
+        heading=heading,
+        failed=failures,
+        switch=use_channel and use_online and mode != "random",
+        random=mode == "random",
+    )
+    await edit(msg, *page_view(token, "both", 0))
+
+
+async def command(update, ctx):
+    if not update.message:
+        return
+    name = update.message.text.split()[0].split("@")[0][1:].lower()
+    name = ALIASES.get(name, name)
+    state = hub.state_for(update, ctx)
+    term = " ".join(ctx.args or [])
+    if name in ("exit", "media", "block", "report"):
+        await update.message.reply_text("Use /chat in a private chat.")
+        return
+    if name in (
+        "start",
+        "menu",
+        "stop",
+        "study",
+        "jobs",
+        "govt",
+        "private",
+        "chat",
+        "videos",
+    ):
+        if name == "chat" and update.effective_chat.type != "private":
+            await update.message.reply_text("Use /chat in private chat only.")
+            return
+        if name == "videos":
+            state.clear()
+            state["mode"] = "videos"
+            if term:
+                await run_search(update, ctx, "all", term)
             else:
-                await msg.edit_text(f"No matches for \u201c{html.escape(query)}\u201d.\nTry different keywords.")
-    except Exception as e:
-        log.error(f"Search error: {e}")
-        try:
-            await msg.edit_text("Search failed. Please try again in a moment.")
-        except Exception:
-            pass
+                await update.message.reply_text(MENU, reply_markup=menu())
+            return
+        page = "home" if name in ("start", "menu", "stop") else name
+        text, kb = hub.screen(state, page)
+        if term and name in ("study", "govt", "private"):
+            await hub_search(update, ctx, name, term)
+            return
+        await update.message.reply_text(text, reply_markup=kb)
+    elif name == "help":
+        state.clear()
+        await update.message.reply_text(HELP, reply_markup=hub.home()[1])
+    elif name == "privacy":
+        await update.message.reply_text(
+            "Random Chat · 18+ only\n"
+            "Your match sees your chosen nickname, age, gender choice and the location you enter. They are self-reported. The bot sees Telegram IDs and processes messages. No end-to-end secrecy. "
+            "Profiles and matches are temporary. Reports, blocks and bans retain IDs in the operator database. An underage entry creates a 24-hour restriction. Telegram may retain messages. "
+            "This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services."
+        )
+    elif name == "about":
+        await update.message.reply_text(ABOUT)
+    elif name == "id":
+        await update.message.reply_text(f"Your ID: {update.effective_user.id}")
+    elif name == "remove":
+        await channel.remove(update, ctx)
+    elif name == "find" and not ctx.args:
+        await update.message.reply_text("Try /find Planet Earth or send a title.")
+    else:
+        state.clear()
+        state["mode"] = "videos"
+        await run_search(update, ctx, name, term)
+
+
+async def hub_search(update, ctx, mode, term):
+    m = await update.message.reply_text("Searching…")
+    await edit(m, *await hub.search(ctx, mode, term))
+
 
 async def on_text(update, ctx):
-    text = (update.message.text or "").strip()
-    if not text: return
-    ctx.args = text.split()
-    await cmd_find(update, ctx)
-
-async def _run_category(update_or_query, cat_key, page=0, edit=False, search_term=None):
-    cat = CATEGORIES.get(cat_key)
-    if not cat: return
-    try:
-        async with aiohttp.ClientSession() as session:
-            docs, has_more, used_fallback = await category_search(session, cat_key, page=page, rows=RESULTS_PER_PAGE, search_term=search_term)
-    except Exception as e:
-        log.error(f"Category error ({cat_key}): {e}")
-        text = "Could not fetch this category right now. Please try again."
-        if edit: await update_or_query.edit_message_text(text)
-        else: await update_or_query.edit_text(text)
+    if not update.message or not update.message.text.strip():
         return
-
-    if not docs:
-        base = f"No {cat['label']} titles found"
-        text = f'{base} for "{html.escape(search_term)}".' if search_term else f"{base} right now."
-        if edit: await update_or_query.edit_message_text(text)
-        else: await update_or_query.edit_text(text)
+    state = hub.state_for(update, ctx)
+    mode = state.get("mode", "home")
+    if mode == "videos":
+        await run_search(update, ctx, "all", update.message.text)
         return
-
-    try:
-        search_token = cache_query(search_term) if search_term else None
-        keyboard = build_category_keyboard(docs, cat_key, page, has_more, search_token=search_token)
-        header = cat["label"]
-        if search_term: header += f' - "{html.escape(search_term)}"'
-        if used_fallback: header += " (showing original language)"
-        text = render_results_text(header, docs, page)
-        if edit: await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
-        else: await update_or_query.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
-    except Exception as e:
-        log.error(f"Category render error ({cat_key}): {e}")
-
-def cmd_category_factory(cat_key):
-    async def handler(update, ctx):
-        search_term = " ".join(ctx.args) if ctx.args else None
-        label = CATEGORIES[cat_key]["label"]
-        intro = f'Searching {label} for "{search_term}"...' if search_term else f"Browsing {label}..."
-        msg = await update.message.reply_text(intro)
-        await _run_category(msg, cat_key, page=0, edit=False, search_term=search_term)
-    return handler
-
-async def cmd_random(update, ctx):
-    msg = await update.message.reply_text("Picking a random title...")
-    try:
-        async with aiohttp.ClientSession() as session:
-            data = await archive_search(session, "*:*", page=0, rows=1, sort="random")
-            docs = filter_quality(clean_docs(data.get("response", {}).get("docs", [])))
-    except Exception as e:
-        log.error(f"Random error: {e}")
-        await msg.edit_text("Could not fetch a random pick. Try again.")
+    if mode in ("home", "jobs"):
+        text, kb = hub.screen(state, mode)
+    else:
+        await hub_search(update, ctx, mode, update.message.text)
         return
-    if not docs:
-        await msg.edit_text("Nothing found. Try again.")
-        return
-    doc = docs[0]
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
-        InlineKeyboardButton("Another", callback_data="random"),
-    ]])
-    try: await msg.delete()
-    except Exception: pass
-    await send_poster_card(update.effective_chat, doc, keyboard)
+    await update.message.reply_text(text, reply_markup=kb)
 
-async def cmd_popular(update, ctx):
-    msg = await update.message.reply_text("Fetching popular titles...")
-    try:
-        async with aiohttp.ClientSession() as session:
-            data = await archive_search(session, "*:*", page=0, rows=RESULTS_PER_PAGE, sort="downloads desc")
-            docs = filter_quality(clean_docs(data.get("response", {}).get("docs", [])))
-            total = data.get("response", {}).get("numFound", 0)
-    except Exception as e:
-        log.error(f"Popular error: {e}")
-        await msg.edit_text("Could not fetch popular titles.")
-        return
-    if not docs:
-        await msg.edit_text("Nothing found.")
-        return
-    keyboard = build_results_keyboard(docs, "*:*", 0, min(total, MAX_RESULTS))
-    text = render_results_text("Most-downloaded titles", docs)
-    await msg.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
 
-# ─── Callback Query Handler ──────────────────────────────────────
+async def on_media(update, ctx):
+    state = hub.state_for(update, ctx)
+    state.clear()
+    text, kb = hub.home()
+    await update.message.reply_text(text, reply_markup=kb)
+
+
+async def open_channel(update, ctx, d):
+    q = update.callback_query
+    cid = d["channel"]
+    pid = d["post"]
+    if update.effective_chat.type != "private":
+        return
+    chat = await channel.access(ctx.bot, cid, update.effective_user.id)
+    current = (
+        ctx.bot_data["db"]
+        .execute("SELECT title FROM videos WHERE channel=? AND post=?", (cid, pid))
+        .fetchone()
+    )
+    if not chat or not current or current[0] != d["title"]:
+        await q.message.reply_text(
+            "Unavailable. Check membership or repeat the search."
+        )
+        return
+    if chat.username and not chat.has_protected_content:
+        try:
+            await ctx.bot.copy_message(
+                chat_id=update.effective_chat.id, from_chat_id=cid, message_id=pid
+            )
+            return
+        except TelegramError:
+            pass
+    path = chat.username or "c/" + str(cid)[4:]
+    await q.message.reply_text(
+        "Open the original channel post.",
+        reply_markup=Markup(
+            [[B("View in Telegram", url=f"https://t.me/{path}/{pid}")]]
+        ),
+    )
+
+
+async def series_page(update, ctx, d, back, season=None):
+    session = ctx.bot_data["session"]
+    title = d["title"]
+    path = d["ref"]
+    if season is None:
+        response = await src.tmdb(session, path)
+        items = [
+            src.item(
+                "Season",
+                path,
+                x.get("name") or f"Season {x['season_number']}",
+                season=x["season_number"],
+                series=title,
+                kind=f"{x.get('episode_count', 0)} episodes",
+            )
+            for x in response.get("seasons", [])
+            if x.get("season_number") is not None
+        ]
+        heading = title + " · Seasons"
+    else:
+        name = d.get("series", title)
+        path += f"/season/{season}"
+        response = await src.tmdb(session, path)
+        items = []
+        for x in response.get("episodes", []):
+            number = x.get("episode_number")
+            if number is None:
+                continue
+            code = f"S{season:02}E{number:02}"
+            ref = f"{path}/episode/{number}"
+            items.append(
+                src.item(
+                    "Episode",
+                    ref,
+                    code + " · " + str(x.get("name") or name),
+                    info=x.get("overview") or "",
+                    year=x.get("air_date") or "",
+                    url="https://www.themoviedb.org/" + ref,
+                    search=name + " " + code,
+                )
+            )
+        heading = f"{name} · Season {season}"
+        if d.get("target"):
+            n = d["target"][1]
+            items = [x for x in items if x["ref"].endswith(f"/episode/{n}")]
+            heading += f" · Episode {n}"
+    token = save(ctx, update, items=items, heading=heading, back=back)
+    await edit(update.callback_query.message, *page_view(token, "both", 0))
+
+
+async def detail(update, ctx, d, token, index, scope, page):
+    msg = update.callback_query.message
+    session = ctx.bot_data["session"]
+    back = f"p:{token}:{scope}:{page}"
+    if d["source"] == "Channel":
+        await open_channel(update, ctx, d)
+        return
+    if d["source"] == "Season":
+        await series_page(update, ctx, d, back, d["season"])
+        return
+    text = display.tidy(label(d)) + "\n" + d["source"]
+    if d.get("rating"):
+        text += f" · ★ {d['rating']:.1f}/10"
+    if d.get("info"):
+        text += "\n\n" + src.truncate(d["info"], 470)
+    action = {
+        "Archive": "Stream on Archive",
+        "YouTube": "Watch on YouTube",
+        "TMDB": "Open TMDB",
+        "Episode": "Episode details",
+    }
+    rows = [[B(action[d["source"]], url=d["url"])]]
+    if d.get("poster"):
+        rows.append([button("Poster", f"poster:{token}:{index}")])
+    if d["source"] == "Archive":
+        try:
+            for name, url in await src.archive_links(session, d["ref"]):
+                rows.append([B("Download " + name, url=url)])
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            text += "\nFile details unavailable."
+    if d["source"] == "TMDB":
+        if d["ref"].startswith("tv/"):
+            rows.append(
+                [
+                    button(
+                        "Seasons & episodes", f"seasons:{token}:{index}:{scope}:{page}"
+                    )
+                ]
+            )
+            if d.get("target"):
+                s, e = d["target"]
+                rows.append(
+                    [
+                        button(
+                            f"S{s:02}E{e:02} details",
+                            f"target:{token}:{index}:{scope}:{page}",
+                        )
+                    ]
+                )
+        try:
+            info, url = await src.providers(session, d["ref"])
+            text += "\n\n" + info[:780]
+            if url and url.startswith("https://"):
+                rows.append([B("Where to watch · IN", url=url)])
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            text += "\nStreaming information unavailable."
+    if d.get("search"):
+        rows.append([button("Search for this episode", f"lookup:{token}:{index}")])
+    rows.append([button("‹ Results", back), button("Main menu", "menu")])
+    await edit(msg, text, Markup(rows))
+
+
 async def on_callback(update, ctx):
-    query = update.callback_query
-    await query.answer()
-    data = query.data
-
-    if data == "noop": return
-
-    if data == "random":
+    q = update.callback_query
+    if not q.message or not isinstance(q.data, str):
+        return
+    parts = q.data.split(":")
+    action = parts[0]
+    flow = hub.state_for(update, ctx)
+    if action in ("hub", "menu", "help"):
+        page = (
+            parts[1]
+            if action == "hub" and len(parts) == 2
+            else "help"
+            if action == "help"
+            else "home"
+        )
+        if update.effective_chat.type != "private" and page not in (
+            "home",
+            "videos",
+            "help",
+        ):
+            await q.answer("Open a private chat to use this section.", show_alert=True)
+            return
+        await q.answer()
+        if page == "videos":
+            flow.clear()
+            flow["mode"] = "videos"
+            await edit(q.message, MENU, menu())
+        elif page == "help":
+            flow.clear()
+            await edit(q.message, HELP, hub.home()[1])
+        else:
+            await edit(q.message, *hub.screen(flow, page))
+        return
+    if action in ("cat", "more"):
+        flow.clear()
+        flow["mode"] = "videos"
+    if action == "more" and len(parts) == 2 and parts[1].isdigit():
+        await q.answer()
+        n = int(parts[1])
+        await edit(q.message, "Browse categories" if n else MENU, menu(n))
+        return
+    if action in ("noop", "cat"):
+        await q.answer()
+        if (
+            action == "cat"
+            and len(parts) == 2
+            and parts[1] in (*src.TYPES, "random", "popular", "channel")
+        ):
+            await run_search(update, ctx, parts[1], msg=q.message)
+        return
+    state = sessions.get(parts[1]) if len(parts) > 1 else None
+    if not state or state["expires"] < time.monotonic():
+        await q.answer("Search expired. Send the title again.", show_alert=True)
+        return
+    if (
+        state["user"] != update.effective_user.id
+        or state["chat"] != update.effective_chat.id
+    ):
+        await q.answer("Start your own search with /find.", show_alert=True)
+        return
+    await q.answer()
+    token = parts[1]
+    if action == "p" and len(parts) == 4 and parts[3].isdigit():
+        await edit(q.message, *page_view(token, parts[2], int(parts[3])))
+        return
+    if len(parts) < 3 or not parts[2].isdigit() or int(parts[2]) >= len(state["items"]):
+        return
+    index = int(parts[2])
+    d = state["items"][index]
+    if action == "poster" and d.get("poster"):
         try:
-            async with aiohttp.ClientSession() as session:
-                result = await archive_search(session, "*:*", page=0, rows=1, sort="random")
-                docs = filter_quality(clean_docs(result.get("response", {}).get("docs", [])))
-        except Exception:
-            await query.edit_message_text("Could not fetch a random pick.")
-            return
-        if not docs: return
-        doc = docs[0]
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Watch / Download", callback_data=f"detail:{cache_ident(gv(doc, 'identifier'))}"),
-            InlineKeyboardButton("Another", callback_data="random"),
-        ]])
-        try: await query.message.delete()
-        except Exception: pass
-        await send_poster_card(query.message.chat, doc, keyboard)
-        return
+            await q.message.reply_photo(d["poster"], caption=label(d))
+        except TelegramError:
+            await q.message.reply_text("Poster unavailable.")
+    elif action == "lookup" and d.get("search"):
+        await run_search(update, ctx, "episodes", d["search"], q.message)
+    elif len(parts) == 5 and parts[4].isdigit():
+        scope, page = parts[3], int(parts[4])
+        if action == "folder":
+            row = next((r for r in result_rows(state, scope) if r[0] == index), None)
+            if not row or not row[2]:
+                return
+            sub = save(
+                ctx,
+                update,
+                items=row[2],
+                heading=row[3],
+                flat=True,
+                back=f"p:{token}:{scope}:{page}",
+            )
+            await edit(q.message, *page_view(sub, "both", 0))
+        elif action == "open":
+            await detail(update, ctx, d, token, index, scope, page)
+        elif (
+            action in ("seasons", "target")
+            and d["source"] == "TMDB"
+            and d["ref"].startswith("tv/")
+        ):
+            season = d["target"][0] if action == "target" and d.get("target") else None
+            back = f"open:{token}:{index}:{scope}:{page}"
+            try:
+                await series_page(update, ctx, d, back, season)
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                await q.message.reply_text(
+                    "Episode guide unavailable. Try another season."
+                )
 
-    if data.startswith("cat:"):
-        parts = data.split(":")
-        cat_key = parts[1]
-        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        search_term = lookup_query(parts[3]) if len(parts) > 3 else None
-        await _run_category(query, cat_key, page=page, edit=True, search_term=search_term)
-        return
 
-    if data.startswith("page:"):
-        parts = data.split(":", 2)
-        if len(parts) < 3: return
-        try: page = int(parts[1])
-        except ValueError: return
-        token = parts[2]
-        search_query = lookup_query(token)
-        if not search_query:
-            await query.edit_message_text("Search expired. Please run the command again.")
-            return
-        try:
-            async with aiohttp.ClientSession() as session:
-                result = await archive_search(session, search_query, page=page, rows=RESULTS_PER_PAGE)
-                docs = filter_quality(clean_docs(result.get("response", {}).get("docs", [])))
-                total = result.get("response", {}).get("numFound", 0)
-        except Exception as e:
-            log.error(f"Pagination error: {e}")
-            await query.edit_message_text("Failed to load page.")
-            return
-        if not docs:
-            await query.edit_message_text("No more results.")
-            return
-        keyboard = build_results_keyboard(docs, search_query, page, min(total, MAX_RESULTS))
-        text = render_results_text(f"Results - page {page + 1}", docs, page)
-        await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
-        return
-
-    if data.startswith("detail:"):
-        token = data[7:]
-        identifier = lookup_ident(token)
-        if not identifier:
-            await query.edit_message_text("This result expired. Please search again.")
-            return
-        try:
-            async with aiohttp.ClientSession() as session:
-                meta = await archive_metadata(session, identifier)
-        except Exception as e:
-            log.error(f"Metadata error: {e}")
-            await query.edit_message_text("Could not load details.")
-            return
-        if not meta:
-            await query.edit_message_text("Not found.")
-            return
-        d = meta.get("metadata", {}) or {}
-        title = html.escape(str(gv(d, "title", "Untitled")))
-        year = gv(d, "year") or gv(d, "date", "")
-        creator = html.escape(str(gv(d, "creator", "")))
-        desc = html.escape(truncate(gv(d, "description", ""), 400))
-        runtime = gv(d, "runtime", "")
-
-        lines = [f"<b>{title}</b>"]
-        meta_parts = []
-        if year: meta_parts.append(f"Year: {html.escape(str(year))}")
-        if runtime: meta_parts.append(f"Runtime: {html.escape(str(runtime))}")
-        if creator: meta_parts.append(f"By: {creator[:60]}")
-        if meta_parts: lines.append(" | ".join(meta_parts))
-        if desc: lines.append(f"\n{desc}")
-        lines.append(f"\n<a href=\"https://archive.org/details/{identifier}\">Full page on Archive.org</a>")
-
-        mp4s = find_mp4_files(meta)
-        buttons = []
-        if mp4s:
-            top = mp4s[0]
-            url = f"https://archive.org/download/{identifier}/{top['name']}"
-            buttons.append([InlineKeyboardButton(f"Best quality ({top['size']})", url=url)])
-            if len(mp4s) > 1:
-                second = mp4s[1]
-                url2 = f"https://archive.org/download/{identifier}/{second['name']}"
-                buttons.append([InlineKeyboardButton(f"Alt quality ({second['size']})", url=url2)])
-        buttons.append([InlineKeyboardButton("Stream on Archive.org", url=f"https://archive.org/details/{identifier}")])
-        buttons.append([InlineKeyboardButton("Back to menu", callback_data="menu")])
-
-        caption = "\n".join(lines)
-        reply_markup = InlineKeyboardMarkup(buttons)
-        if len(caption) > 1024: caption = caption[:1000] + "..."
-        try:
-            await query.message.chat.send_photo(photo=f"{ARCHIVE_THUMB}{identifier}", caption=caption, parse_mode="HTML", reply_markup=reply_markup)
-            try: await query.message.delete()
-            except Exception: pass
-        except Exception as e:
-            log.warning(f"Poster send failed for {identifier}, falling back to text: {e}")
-            await query.edit_message_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True, reply_markup=reply_markup)
-        return
-
-    if data == "menu":
-        await safe_show_menu(query)
-        return
-
-# ─── Inline Query Handler ────────────────────────────────────────
 async def on_inline(update, ctx):
-    inline_query = update.inline_query
-    query_text = inline_query.query.strip()
-    if len(query_text) < 2:
-        await inline_query.answer([], cache_time=5)
-        return
-    try:
-        async with aiohttp.ClientSession() as session:
-            data = await archive_search(session, query_text, page=0, rows=RESULTS_PER_PAGE)
-            docs = filter_quality(clean_docs(data.get("response", {}).get("docs", [])))
-    except Exception as e:
-        log.error(f"Inline search error: {e}")
-        await inline_query.answer([], cache_time=5)
-        return
+    iq = update.inline_query
+    query = iq.query.strip()[:120]
     results = []
-    for d in docs:
-        ident = gv(d, "identifier")
-        title = str(gv(d, "title", "Untitled"))
-        year = gv(d, "year", "")
-        desc = truncate(gv(d, "description", ""), 100)
-        results.append({
-            "type": "article", "id": ident,
-            "title": title + (f" ({year})" if year else ""),
-            "description": desc or "Public-domain content on Archive.org",
-            "thumb_url": f"{ARCHIVE_THUMB}{ident}",
-            "input_message_content": InputTextMessageContent(format_movie_card(d), parse_mode="HTML", disable_web_page_preview=False),
-            "reply_markup": InlineKeyboardMarkup([[InlineKeyboardButton("Watch / Download", url=f"https://archive.org/details/{ident}")]]),
-        })
-    await inline_query.answer(results, cache_time=30)
+    if len(query) >= 2:
+        try:
+            docs = await asyncio.wait_for(
+                src.archive(ctx.bot_data["session"], "all", query), timeout=5
+            )
+            for i, d in enumerate(docs[:10]):
+                results.append(
+                    InlineQueryResultArticle(
+                        id=str(i),
+                        title=label(d),
+                        description=d["info"][:110] or "Internet Archive",
+                        input_message_content=InputTextMessageContent(
+                            label(d) + "\n" + d["url"]
+                        ),
+                        reply_markup=Markup([[B("Watch on Archive", url=d["url"])]]),
+                    )
+                )
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            pass
+    await iq.answer(results, cache_time=30, is_personal=True)
 
-# ─── Error Handler & Init ────────────────────────────────────────
-async def on_error(update, ctx):
-    log.error(f"Exception: {ctx.error}", exc_info=True)
-    if update and getattr(update, "effective_message", None):
-        try: await update.effective_message.reply_text("Something went wrong. Please try again.")
-        except Exception: pass
 
-async def post_init(app):
-    commands = [
-        BotCommand("start", "Show category menu"),
-        BotCommand("find", "Search by title"),
-        BotCommand("bollywood", "Browse / Search Bollywood"),
-        BotCommand("hollywood", "Browse / Search Hollywood"),
-        BotCommand("south", "Browse / Search South"),
-        BotCommand("kdrama", "Browse / Search K-Drama"),
-        BotCommand("anime", "Browse / Search Anime"),
-        BotCommand("random", "Get a random pick"),
-        BotCommand("popular", "Most-downloaded titles"),
-        BotCommand("help", "How to use this bot"),
-        BotCommand("about", "About this bot"),
-    ]
+COMMANDS = {
+    "start": "Open the main menu",
+    "menu": "Choose a section",
+    "videos": "Videos, movies and series",
+    "study": "Study resources",
+    "jobs": "Choose Government or Private",
+    "govt": "Government notices",
+    "private": "Private jobs by role and city",
+    "chat": "Random chat · 18+",
+    "exit": "Leave chat or queue",
+    "media": "Manage chat media permission",
+    "block": "Block a chat partner",
+    "report": "Report and block a partner",
+    "stop": "Exit and return home",
+    "find": "Search by title",
+    "channel": "Connected channels only",
+    "online": "Online sources only",
+    **{k: v[0] for k, v in src.TYPES.items()},
+    "popular": "Popular on Archive",
+    "random": "Pick a random video",
+    "help": "Search tips",
+    "id": "Show your user ID",
+    "privacy": "How chat data is handled",
+    "about": "About this bot",
+}
+
+
+async def start(app):
+    app.bot_data["db"] = channel.database()
+    room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
+    room.task = asyncio.create_task(room.housekeeping())
+    app.bot_data["session"] = aiohttp.ClientSession()
     try:
-        await app.bot.set_my_commands(commands)
+        await app.bot.set_my_commands([BotCommand(k, v) for k, v in COMMANDS.items()])
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-    except Exception as e:
-        log.error(f"Failed to set command menu: {e}")
+    except TelegramError:
+        logging.getLogger(__name__).warning("Could not update the Telegram menu.")
+    if os.getenv("PORT"):
 
-def main():
-    if not BOT_TOKEN:
-        log.error("TELEGRAM_BOT_TOKEN not set!")
-        return
-    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CommandHandler("about", cmd_about))
-    app.add_handler(CommandHandler("find", cmd_find))
-    app.add_handler(CommandHandler("random", cmd_random))
-    app.add_handler(CommandHandler("popular", cmd_popular))
+        class Health(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if app.running else 503)
+                self.end_headers()
+                self.wfile.write(b"Running" if app.running else b"Starting")
 
-    for key in CATEGORIES:
-        app.add_handler(CommandHandler(key, cmd_category_factory(key)))
+            def log_message(self, *args):
+                pass
 
+        server = HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Health)
+        app.bot_data["server"] = server
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+async def stop(app):
+    if room := app.bot_data.get("room"):
+        tasks = [room.task] + [
+            p.timer_task for p in room.users.values() if p.timer_task
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    if server := app.bot_data.get("server"):
+        server.shutdown()
+        server.server_close()
+    if session := app.bot_data.get("session"):
+        await session.close()
+    if db := app.bot_data.get("db"):
+        db.close()
+
+
+async def on_error(update, ctx):
+    logging.getLogger(__name__).error("Update failed (%s)", type(ctx.error).__name__)
+    if (
+        isinstance(update, Update)
+        and update.effective_message
+        and update.effective_chat.type != "channel"
+    ):
+        try:
+            await update.effective_message.reply_text(
+                "Could not complete that action. Try /start."
+            )
+        except TelegramError:
+            pass
+
+
+def build(token, request=None):
+    builder = Application.builder().token(token).post_init(start).post_shutdown(stop)
+    if request:
+        builder.request(request).get_updates_request(request)
+    app = builder.build()
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, random_chat.guard
+        ),
+        group=-1,
+    )
+    app.add_handler(CallbackQueryHandler(random_chat.guard), group=-1)
+    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POSTS, channel.on_post))
+    app.add_handler(
+        CommandHandler(
+            [*COMMANDS, *ALIASES, "remove"], command, filters=filters.UpdateType.MESSAGE
+        )
+    )
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(InlineQueryHandler(on_inline))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE & filters.FORWARDED,
+            channel.on_forward,
+        )
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE
+            & filters.ChatType.PRIVATE
+            & filters.TEXT
+            & ~filters.COMMAND,
+            on_text,
+        )
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE
+            & filters.ChatType.PRIVATE
+            & (
+                filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.ANIMATION
+            ),
+            on_media,
+        )
+    )
     app.add_error_handler(on_error)
+    return app
 
-    log.info("Enhanced Movie Bot starting (polling)...")
-    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
-    threading.Thread(target=run_health_server, daemon=True).start()
-    while True:
-        try:
-            main()
-        except Exception:
-            log.error(f"FATAL CRASH:\n{traceback.format_exc()}")
-            import time
-            time.sleep(5)
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("Set TELEGRAM_BOT_TOKEN before starting.")
+    build(token).run_polling(
+        allowed_updates=[
+            "message",
+            "channel_post",
+            "edited_channel_post",
+            "callback_query",
+            "inline_query",
+        ],
+        drop_pending_updates=False,
+    )
