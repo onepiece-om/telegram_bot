@@ -1,5 +1,6 @@
 """Telegram job results. Only the application button is an external link."""
 
+import asyncio
 import re
 import secrets
 import time
@@ -7,14 +8,19 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 import aiohttp
-from telegram import InlineKeyboardButton as B
+from telegram import MessageEntity, InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
 
+import job_updates as ju
 import resources as r
+import sarkari
 import vacancies as v
 
 PAGE = 5
 NAMES = {
+    **ju.TYPES,
+    "imports": "SarkariExam · Imported jobs",
+    "sr": "SarkariExam + Sarkari Result · Latest Jobs",
     "govt": "Government",
     "central": "Central Govt",
     "bihar": "Bihar Govt",
@@ -24,6 +30,8 @@ NAMES = {
     "intern": "Internships",
 }
 PRESETS = {
+    **{k: (k, "") for k in (*ju.TYPES, "imports")},
+    "sr": ("sr", ""),
     "allgovt": ("govt", ""),
     "bihar": ("bihar", ""),
     "central": ("central", ""),
@@ -45,8 +53,9 @@ PRESETS = {
 def auto_mode(query):
     return (
         "govt"
-        if re.search(
-            r"\b(govt|government|sarkari|central|bank jobs?|ssc|bpsc|bssc|btsc|upsc|ibps|rrb|cgl|chsl|railways?)\b|सरकारी",
+        if v.topic(query)
+        or re.search(
+            r"\b(govt|government|sarkari|central|mppsc|rrc|bank jobs?|ssc|bpsc|bssc|btsc|upsc|ibps|rrb|cgl|chsl|railways?)\b|सरकारी",
             v.normalize(query),
         )
         else "private"
@@ -62,6 +71,117 @@ def display(s):
         "[link omitted]",
         s,
         flags=re.IGNORECASE,
+    )
+
+
+ICONS = {
+    "Age limit": "🎂",
+    "Application fees": "💳",
+    "Qualifications": "🎓",
+    "Salary": "💰",
+    "Selection": "📋",
+    "Dates": "📅",
+    "Vacancy breakdown": "📊",
+    "Physical criteria": "🏃",
+    "Refund": "↩️",
+    "Documents": "📎",
+    "Exam date": "📅",
+}
+OVERVIEW = (
+    "Qualifications",
+    "Age limit",
+    "Application fees",
+    "Refund",
+    "Selection",
+    "Salary",
+)
+
+
+class NoticeText(str):
+    """Keep plain text intact and use Telegram UTF-16 offsets for bold headings."""
+
+    def bold(self):
+        result, offset = [], 0
+        headings = {icon + " " + key for key, icon in ICONS.items()}
+        for i, line in enumerate(self.splitlines(keepends=True)):
+            length = len(line.rstrip("\n").encode("utf-16-le")) // 2
+            if length and (
+                not i or line.strip() in headings or line.startswith("⏳ Last date")
+            ):
+                result.append(MessageEntity("bold", offset, length))
+            offset += len(line.encode("utf-16-le")) // 2
+        return result[:80]
+
+
+def quick_facts(j, fields):
+    result = []
+    if j.end:
+        result.append("⏳ Last date · " + j.end.strftime("%d %b %Y"))
+    if j.start:
+        result.append("Start date · " + j.start.strftime("%d %b %Y"))
+    if fields.get("Total posts"):
+        n = re.sub(r"(?i)\s+posts?\b", "", display(fields["Total posts"])).strip()
+        if re.fullmatch(r"[\d,]+", n) and n.replace(",", "").isdigit():
+            n = f"{int(n.replace(',', '')):,}"
+        result.append("💼 Total posts · " + r.short(n, 90))
+    if fields.get("Advertisement"):
+        result.append("Advt. " + r.short(display(fields["Advertisement"]), 60))
+    return result
+
+
+def section(key, text):
+    """Preserve qualifiers and numbers. Strip site boilerplate, not eligibility rules."""
+    lines = []
+    for raw in display(text).splitlines():
+        line = raw.strip(" •")
+        if not line:
+            continue
+        if key in ("Application fees", "Refund"):
+            line = re.sub(r"^For\s+", "", line, flags=re.I)
+            line = re.sub(r"\s*/\s*(?=[a-zA-Z])", "/", line)
+            line = re.sub(r"₹\s*0+\b", "₹0", line)
+            line = line.replace("/-", "")
+        if key == "Age limit":
+            line = re.sub(r"^As On\b", "As of", line, flags=re.I)
+            line = re.sub(r"^(Minimum|Maximum) Age\b", r"\1", line, flags=re.I)
+            if re.fullmatch(
+                r".{1,48} provides age relaxation .*as per (?:their|its) (?:rules|regulations)\.?",
+                line,
+                re.I,
+            ):
+                line = "Age relaxation as per recruitment rules."
+        if key == "Dates":
+            line = re.sub(
+                "Online Apply Start Date", "Applications open", line, flags=re.I
+            )
+            line = re.sub(
+                "Online Apply Last Date", "Applications close", line, flags=re.I
+            )
+            line = re.sub(
+                "Last Date For Fee Payment", "Fee Payment deadline", line, flags=re.I
+            )
+        line = re.sub(r",?\s*:\s+(?=\S)", " · ", line)
+        line = re.sub(r"\b(\d{2,}) Year$", r"\1 years", line)
+        if key == "Qualifications":
+            line = re.sub(r"^Candidates must (?:have )?passed ", "", line, flags=re.I)
+            line = re.sub(r"^Candidates must have a ", "A ", line, flags=re.I)
+            line = line.replace(
+                " and hold an ITI certificate", " and an ITI certificate"
+            )
+        if key == "Vacancy breakdown":
+            line = re.sub(r" · (\d{4,8})$", lambda m: f" · {int(m[1]):,}", line)
+        lines.append(line)
+    if not lines:
+        return ""
+    return (
+        ICONS[key]
+        + " "
+        + key
+        + "\n"
+        + "\n".join(
+            ("• " if len(lines) > 1 and key != "Vacancy breakdown" else "") + line
+            for line in lines
+        )
     )
 
 
@@ -86,19 +206,44 @@ class Results:
         page = max(0, min(page, pages - 1))
         query = display(self.query) if self.query else "All listings"
         lines = [f"{NAMES[self.mode]} · {query}"]
+        combined = self.mode in v.SCOPE and v.topic(self.query)
+        if combined:
+            lines.append("Boards + Sarkari Result")
         rows = []
         if total:
-            lines.append(
-                f"{total} {'match' if total == 1 else 'matches'} · Page {page + 1}/{pages}"
-            )
+            if all(j.reference_date for j in self.hits):
+                lines.append("Live search unavailable. Saved reference only.")
+            else:
+                lines.append(
+                    f"{total} {'match' if total == 1 else 'matches'} · Page {page + 1}/{pages}"
+                )
             choices = []
             for i in range(page * PAGE, min(total, (page + 1) * PAGE)):
                 j = self.hits[i]
                 label = f"{i + 1}. {r.short(display(j.title), 78)}"
                 tags = [j.employer, r.short(j.location, 52)]
-                if j.end:
+                if j.fields.get("Total posts"):
+                    tags.append(display(j.fields["Total posts"]) + " posts")
+                if j.reference_date:
+                    tags.append(
+                        "Offline reference · " + j.reference_date.strftime("%d %b %Y")
+                    )
+                elif j.cached:
+                    tags.append("Cached · up to 24h old")
+                if j.kind != "job":
+                    tags.append(ju.TYPES[j.kind])
+                    if j.posted:
+                        tags.append(j.posted.strftime("%d %b %Y"))
+                elif j.end:
                     tags.append("Last date " + j.end.strftime("%d %b %Y"))
-                if not j.can_apply():
+                if j.kind == "job" and j.detail_url:
+                    if not j.end and not j.reference_date:
+                        tags.append(
+                            "Upcoming · dates pending"
+                            if j.upcoming
+                            else "Dates unconfirmed"
+                        )
+                elif j.kind == "job" and not j.can_apply():
                     tags.append(
                         "Opens " + j.start.strftime("%d %b")
                         if j.start and j.start > v.today()
@@ -114,14 +259,22 @@ class Results:
                 nav.append(self.button("Next ›", "page", page + 1))
             if nav:
                 rows.append(nav)
+        elif self.mode == "imports":
+            lines.append("No matching channel imports. Try All government listings.")
         elif len(self.failed) == self.total:
             lines.append("Sources unavailable. Please retry later.")
         else:
             lines.append(
                 "No match in the listings checked. Try fewer words or a different location."
             )
-        if self.failed and len(self.failed) < self.total:
-            lines.append("\nUnavailable · " + ", ".join(self.failed))
+        if self.failed:
+            lines.append(
+                "\nUnavailable · "
+                + ", ".join(
+                    "Sarkari Result index" if name == sarkari.NAME else name
+                    for name in self.failed
+                )
+            )
         lines.append(
             "\nTap a number for details or type a new search."
             if total
@@ -130,14 +283,92 @@ class Results:
         rows.append(
             [
                 self.button("Refresh", "refresh"),
-                r.btn("Filters", "govt" if self.mode in v.SCOPE else "private"),
+                r.btn(
+                    "Filters",
+                    "govt" if self.mode not in v.PRIVATE else "private",
+                ),
             ]
         )
+        if self.mode in v.SCOPE and not combined:
+            rows.append([self.button("Search Sarkari Result", "sr")])
         rows.append(r.back("jobs"))
         return "\n".join(lines), K(rows)
 
-    async def details(self, session, i, part):
+    async def details(self, session, i, part, db=None):
         j = self.hits[i]
+        if j.detail_url:
+            if j.kind != "job":
+                header = [display(j.title), j.employer + " · " + ju.TYPES[j.kind]]
+                if j.posted:
+                    header.append("Posted " + j.posted.strftime("%d %b %Y"))
+                if j.cached:
+                    header.append("Cached notice · up to 24h old")
+                if not j.fields and not j.cached:
+                    try:
+                        article = await sarkari.page(session, j.detail_url)
+
+                        def get_dates():
+                            return sarkari.collect(sarkari.soup(article)).get(
+                                "Dates", ""
+                            )
+
+                        dates = await asyncio.to_thread(get_dates)
+                        relevant = [
+                            line
+                            for line in dates.splitlines()
+                            if re.search(
+                                "result|admit|exam date|answer key|objection",
+                                line,
+                                re.IGNORECASE,
+                            )
+                        ]
+                        if relevant:
+                            j.fields["Important dates"] = display("\n".join(relevant))[
+                                :850
+                            ]
+                    except sarkari.SOURCE_ERRORS:
+                        pass
+                info = "\n".join(k + " · " + value for k, value in j.fields.items())
+                return self.pages(
+                    j,
+                    i,
+                    part,
+                    header,
+                    (info + "\n\nVerify on the board's official notice board.").strip(),
+                )
+            loaded = j.sections is not None and not j.cached
+            if not await sarkari.expand(session, j) and not ju.restore(db, j):
+                header = [
+                    r.short(display(j.title), 155),
+                    j.employer + " · Full details unavailable",
+                ]
+                if j.cached:
+                    header.append("Saved listing · up to 24h old")
+                header.extend(quick_facts(j, j.fields))
+                if j.posted:
+                    header.append("Posted " + j.posted.strftime("%d %b %Y"))
+                header.append("Check the official notice. Application link withheld.")
+                body = [
+                    section(k, j.fields[k])
+                    for k in (*OVERVIEW, "Exam date", "Dates", "Vacancy breakdown")
+                    if j.fields.get(k)
+                ]
+                j.apply = ""
+                return self.pages(
+                    j,
+                    i,
+                    part,
+                    header,
+                    "\n\n".join(body),
+                    tabs=[self.button("Try again", "open", i)],
+                )
+            if not loaded:
+                ju.remember(db, j)
+            if j.end and j.end < v.today():
+                return "Application deadline passed. Refresh the results.", K(
+                    [[self.button("Refresh", "refresh")], r.back("jobs")]
+                )
+            return self.notice(j, i, part)
         await v.registration_dates(session, j)
         if j.pdf and j.excerpt is None:
             try:
@@ -159,18 +390,25 @@ class Results:
                 j.employer + " · " + (r.short(j.location, 150) or "Location not listed")
             ),
         ]
+        if j.cached:
+            heading.append("Cached · up to 24h old. Refresh before applying.")
         fields = j.fields.copy()
         if j.start:
             fields["Registration starts"] = j.start.strftime("%d %b %Y")
         if j.posted:
             fields["Published"] = j.posted.strftime("%d %b %Y")
         fields["Last date"] = j.end.strftime("%d %b %Y") if j.end else "Not listed"
-        for k, val in v.extracts(j.body + " " + excerpt).items():
+        for k, val in v.extracts(j.body + " " + excerpt, govt=j.govt).items():
             fields.setdefault(k, val)
-        summary = [
-            display(f"{r.short(k, 45)} · {r.short(str(val), 130)}")
-            for k, val in fields.items()
-        ]
+        for label, pattern in (
+            ("Age limit", r"\bage\b"),
+            ("Application fees", "fee"),
+            ("Qualifications", "education|qualification|eligibility"),
+            ("Selection", "selection"),
+        ):
+            if not any(re.search(pattern, k, re.IGNORECASE) for k in fields):
+                fields[label] = "Not listed"
+        summary = [display(f"{r.short(k, 45)} · {val}") for k, val in fields.items()]
         if not any(
             re.search(r"\b(pay|salary|compensation)\b", k, re.IGNORECASE)
             for k in fields
@@ -193,11 +431,63 @@ class Results:
             body += "\n\nNotice extract · first pages\n" + display(excerpt)
         elif j.pdf:
             body += "\n\nNotice text unavailable. Only the listing details are shown."
+        return self.pages(j, i, part, heading, body)
+
+    def notice(self, j, i, part):
+        """Keep each tab in the same Telegram message. Each supports pagination."""
+        fields = j.sections or {}
+        header = [r.short(display(j.title), 155)]
+        if j.reference_date:
+            header.append(
+                "Offline reference from "
+                + j.reference_date.strftime("%d %b %Y")
+                + ". Live status unavailable. Refresh before applying."
+            )
+        elif j.cached:
+            header.append("Cached · up to 24h old. Refresh before applying.")
+        elif j.upcoming or (j.start and j.start > v.today()):
+            header.append(
+                "Applications not open yet."
+                + (" Dates pending." if not j.start else "")
+            )
+        elif not j.can_apply():
+            header.append("Application link unconfirmed.")
+        else:
+            header.append("🟢 Applications open")
+        header.extend(quick_facts(j, fields))
+        header.append(
+            ("SarkariExam + " if j.employer == ju.PUBLISHER else "")
+            + "Sarkari Result · Check the official notice."
+        )
+        tabs = [("Overview", OVERVIEW)]
+        if fields.get("Dates"):
+            tabs.append(("Dates", ("Dates",)))
+        criteria = ("Vacancy breakdown", "Physical criteria", "Documents")
+        if any(fields.get(k) for k in criteria):
+            tabs.append(("Posts & criteria", criteria))
+        tab, number = divmod(part, 1000)
+        if tab >= len(tabs):
+            tab, number = 0, 0
+        body = [section(k, fields[k]) for k in tabs[tab][1] if fields.get(k)]
+        if tab == 0:
+            missing = [k for k in OVERVIEW if k != "Refund" and not fields.get(k)]
+            if missing:
+                body.append("Not listed · " + ", ".join(missing))
+        nav = [
+            self.button(label, "open", i, idx * 1000)
+            for idx, (label, _) in enumerate(tabs)
+            if idx != tab
+        ]
+        return self.pages(j, i, number, header, "\n\n".join(body), tab * 1000, nav)
+
+    def pages(self, j, i, part, heading, body, offset=0, tabs=None):
         # Split at a word boundary and leave room for Unicode and heading.
         pieces = []
         while len(body) > 1450:
-            end = body.rfind(" ", 1050, 1450)
-            if end < 1050:
+            end = body.rfind("\n", 950, 1450)
+            if end < 0:
+                end = body.rfind(" ", 1050, 1450)
+            if end < 950:
                 end = 1450
             pieces.append(body[:end].strip())
             body = body[end:].strip()
@@ -207,41 +497,23 @@ class Results:
         if len(pieces) > 1:
             nav = []
             if part:
-                nav.append(self.button("‹ Earlier", "open", i, part - 1))
+                nav.append(self.button("‹ Earlier", "open", i, offset + part - 1))
             if part + 1 < len(pieces):
-                nav.append(self.button("Read more ›", "open", i, part + 1))
+                nav.append(self.button("Read more ›", "open", i, offset + part + 1))
             rows.append(nav)
             heading.append(f"Details {part + 1}/{len(pieces)}")
+        if tabs:
+            rows.append(tabs)
         if j.can_apply():
             rows.append([B("Apply on website ↗", url=j.apply)])
         rows.append(
             [self.button("‹ Results", "page", i // PAGE), r.btn("Main menu", "home")]
         )
-        return "\n".join(heading) + "\n\n" + pieces[part], K(rows)
+        text = ("\n".join(heading) + "\n\n" + pieces[part]).strip()
+        return NoticeText(text) if j.detail_url else text, K(rows)
 
 
-async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
-    if update.effective_chat.type != "private":
-        await update.effective_message.reply_text("Open Jobs in a private chat.")
-        return
-    query = " ".join(query.split())[:120]
-    input_mode = mode
-    if mode == "jobs":
-        mode = auto_mode(query)
-    if msg is None:
-        msg = await update.message.reply_text("Finding jobs…")
-    else:
-        await edit(msg, "Finding jobs…")
-    cache = ctx.bot_data.setdefault("feed_cache", {})
-    if refresh:
-        for key in v.filters(mode, query)[0]:
-            # Collapse refresh bursts across users.
-            entry = cache.get(("vacancy", key))
-            if entry and entry[0] - time.monotonic() <= v.TTL - 30:
-                cache.pop(("vacancy", key), None)
-    hits, missing, total = await v.search(
-        ctx.bot_data["session"], cache, mode, query, r.request
-    )
+def register(update, ctx, mode, query, hits, missing, total):
     store = ctx.bot_data.setdefault("job_results", OrderedDict())
     while store and (
         len(store) >= 150 or next(iter(store.values())).until <= time.monotonic()
@@ -259,6 +531,50 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
         time.monotonic() + v.TTL,
         token,
     )
+    return res
+
+
+async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
+    if update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Open Jobs in a private chat.")
+        return
+    query = " ".join(query.split())[:120]
+    prefix = re.match(
+        r"^(?:sr|sarkari\s*(?:exam|result))(?:\s+|$)", query, re.IGNORECASE
+    )
+    if mode in ("jobs", "govt", "sr") and prefix:
+        mode, query = "sr", query[prefix.end() :]
+    mode, query = ju.choose(mode, query)
+    input_mode = mode
+    if mode == "jobs":
+        mode = auto_mode(query)
+    if msg is None:
+        msg = await update.message.reply_text("Finding jobs…")
+    else:
+        await edit(msg, "Finding jobs…")
+    cache = ctx.bot_data.setdefault("feed_cache", {})
+    if refresh and mode not in (*ju.TYPES, "imports"):
+        for key in v.filters(mode, query)[0]:
+            # Collapse refresh bursts across users.
+            entry = cache.get(("vacancy", key))
+            if entry and entry[0] - time.monotonic() <= v.TTL - 30:
+                cache.pop(("vacancy", key), None)
+    db = ctx.bot_data.get("db")
+    session = ctx.bot_data["session"]
+    if mode in ju.TYPES or mode == "imports":
+        missing = []
+        if mode != "imports":
+            if time.monotonic() - cache.get("sync_time", -1e9) > (
+                60 if refresh else ju.INTERVAL
+            ):
+                await ju.sync(session, db, cache)
+            if cache.get("sync_failed"):
+                missing = [sarkari.NAME]
+        hits, total = [], 1
+    else:
+        hits, missing, total = await v.search(session, cache, mode, query, r.request)
+    hits, missing, total = ju.augment(db, mode, query, hits, missing, total)
+    res = register(update, ctx, mode, query, hits, missing, total)
     ctx.user_data["flow"] = {"mode": input_mode}
     await edit(msg, *res.listing(0))
 
@@ -288,9 +604,16 @@ async def callback(update, ctx, parts, edit):
     i, part = map(int, parts[3:])
     await q.answer()
     ctx.user_data["flow"] = {"mode": res.mode}
-    if action == "refresh":
+    if action == "sr" and res.mode in v.SCOPE:
+        await run(update, ctx, "sr", res.query, edit, q.message)
+    elif action == "refresh":
         await run(update, ctx, res.mode, res.query, edit, q.message, True)
     elif action == "page":
         await edit(q.message, *res.listing(i))
     elif action == "open" and i < len(res.hits):
-        await edit(q.message, *await res.details(ctx.bot_data["session"], i, part))
+        await edit(
+            q.message,
+            *await res.details(
+                ctx.bot_data["session"], i, part, ctx.bot_data.get("db")
+            ),
+        )

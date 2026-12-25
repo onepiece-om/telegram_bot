@@ -4,7 +4,7 @@ import asyncio
 import html
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -21,6 +21,7 @@ GOV = {
     "Patna": "https://patna.nic.in/notice_category/recruitment/",
     "UPSC": "https://www.upsc.gov.in/advertisements/",
     "SSC": "https://www.sscer.org/",
+    "RRB India": "https://rrb.indianrailways.gov.in/",
     "RRB Patna": "https://www.rrbpatna.gov.in/",
     "IBPS": "https://www.ibps.in/",
 }
@@ -146,16 +147,26 @@ class Job:
     registration_checked: bool = False
     closes_at: datetime | None = None
 
+    kind: str = "job"
+    detail_url: str = ""
+    sections: dict | None = None
+    reference_date: date | None = None
+    cached: bool = False
+    upcoming: bool = False
+
     def can_apply(self):
         return bool(
-            self.apply
+            self.kind == "job"
+            and not self.cached
+            and self.apply
+            and (not self.govt or self.end is not None)
             and (not self.closes_at or datetime.now(IST) <= self.closes_at)
             and (not self.start or self.start <= today())
             and (not self.end or self.end >= today())
         )
 
 
-def extracts(body):
+def extracts(body, govt=False):
     # Retain source language. Do not estimate salary or eligibility.
     fields = {}
     for key, pattern in (
@@ -179,7 +190,21 @@ def extracts(body):
         ("Fee", r"\bapplication fee\s*[:–-]?\s*(?:₹|Rs\.?|INR|Nil|Free)\s*[\d,]*"),
     ):
         segment = body
-        if key == "Pay" and "fee" in body.lower():
+        if govt and key in ("Pay", "Experience"):
+            prefix = (
+                r"salary|pay scale|pay matrix|monthly remuneration|stipend|basic pay|वेतन"
+                if key == "Pay"
+                else r"experience|अनुभव"
+            )
+            labeled = re.search(r"\b(?:" + prefix + r")\b.{0,90}", body, re.IGNORECASE)
+            if not labeled:
+                continue
+            segment = re.split(
+                r"application fee|examination fee|age limit|registration fee",
+                labeled[0],
+                flags=re.IGNORECASE,
+            )[0]
+        elif key == "Pay" and "fee" in body.lower():
             segment = re.sub(
                 r"\b(?:application |exam(?:ination)? |registration )?fee[s]?\b.{0,70}?(?:₹|INR|Rs\.?)\s*[\d,]+",
                 "",
@@ -196,6 +221,36 @@ def extracts(body):
         m = re.search(pattern, segment, re.IGNORECASE)
         if m:
             fields[key] = m[0].strip()
+    if body:
+        for label, pattern in (
+            ("Age limit", r"age limits?|age criteria|आयु सीमा"),
+            ("Application fees", r"application fees?|examination fees?|आवेदन शुल्क"),
+            (
+                "Qualifications",
+                r"educational qualifications?|essential qualifications?|academic qualifications?|शैक्षणिक योग्यता",
+            ),
+            (
+                "Selection",
+                r"mode of selection|selection process|selection procedure|चयन प्रक्रिया",
+            ),
+            ("Pay", r"salary|pay scale|stipend|वेतनमान"),
+        ):
+            match = re.search(
+                r"(?:^|\s)(?:"
+                + pattern
+                + r")\s*[:–-]\s*(.{1,350}?)(?=\s(?:application fees?|age limit|last date|selection process|essential qualifications?|educational qualifications?|pay scale|salary)\s*[:–-]|[·\n]|$)",
+                body,
+                re.IGNORECASE,
+            )
+            if match:
+                fields[label] = clean(match[1])
+                alias = {
+                    "Application fees": "Fee",
+                    "Age limit": "Age",
+                    "Qualifications": "Education",
+                }.get(label)
+                if alias:
+                    fields.pop(alias, None)
     return fields
 
 
@@ -246,7 +301,7 @@ def private_rows(source, data):
             for item in row.get("metadata") or []:
                 key = clean(item.get("name"))
                 if re.search(
-                    "salary|work mode|employment type|experience|qualification",
+                    "salary|work mode|employment type|experience|qualification|age limit|application fee|selection process",
                     key,
                     re.IGNORECASE,
                 ):
@@ -429,9 +484,24 @@ async def feed(session, cache, source, fetch):
     key = ("vacancy", source)
     if key in cache and cache[key][0] > time.monotonic():
         return cache[key][1]
-    if source in GOV:
+    if source == "Sarkari Result":
+        import sarkari
+
+        rows = await sarkari.index_rows(session)
+    elif source in GOV:
         data = await fetch(session, GOV[source], as_html=True)
         rows = await asyncio.to_thread(government_rows, source, data)
+        if source.startswith("RRB "):
+            if not rows:
+                raise ValueError("No readable RRB recruitment notices")
+            for row in rows:
+                # A notice alone does not establish that applications are open.
+                if not row.end or urlsplit(row.apply).hostname not in {
+                    "rrbapply.gov.in",
+                    "www.rrbapply.gov.in",
+                    "rrb.indianrailways.gov.in",
+                }:
+                    row.apply = ""
     else:
         if source in LEVER:
             data = await fetch(
@@ -446,6 +516,8 @@ async def feed(session, cache, source, fetch):
                 params={"content": "true"},
             )
         rows = await asyncio.to_thread(private_rows, source, data)
+    if source in GOV or source == "Sarkari Result":
+        cache[("last_jobs", source)] = (time.monotonic() + 86400, rows)
     cache[key] = (time.monotonic() + TTL, rows)
     return rows
 
@@ -464,6 +536,20 @@ def normalize(text):
         ("bombay", "mumbai"),
         ("combined graduate level", "cgl"),
         ("combined higher secondary level", "chsl"),
+        ("railway recruitment board", "rrb"),
+        ("r r b", "rrb"),
+        ("आरआरबी", "rrb"),
+        ("रेलवे", "rrb"),
+        ("ग्रुप डी", "group d"),
+        ("groupd", "group d"),
+        ("level 1", "group d"),
+        ("level1", "group d"),
+        ("level 01", "group d"),
+        ("assistant education development officer", "aedo"),
+        ("assistant district education officer", "aedo"),
+        ("सहायक शिक्षा विकास पदाधिकारी", "aedo"),
+        ("a e d o", "aedo"),
+        ("एईडीओ", "aedo"),
         ("railways", "rrb"),
         ("railway", "rrb"),
         ("banking", "ibps"),
@@ -485,7 +571,7 @@ def normalize(text):
         ("बैंक", "ibps"),
     ):
         if old in text:
-            text = re.sub(r"\b" + old + r"\b", new, text)
+            text = re.sub(r"(?<!\S)" + re.escape(old) + r"(?!\S)", new, text)
     return text
 
 
@@ -493,12 +579,21 @@ def company(source):
     return BOARDS.get(source) or LEVER.get(source) or source
 
 
+def topic(query):
+    text = normalize(query)
+    if "aedo" in text.split():
+        return "aedo"
+    if "ibps" not in text.split() and re.search(r"\b(rrb|group d)\b", text):
+        return "rail"
+    return ""
+
+
 def filters(mode, query):
     text = normalize(query)
     tags = set()
     if mode in ("remote", "fresher", "intern"):
         tags.add(mode)
-    if mode not in SCOPE:
+    if mode not in SCOPE and mode != "sr":
         tags.update(set(text.split()) & {"remote", "intern", "fresher", "hybrid"})
     place = ""
     if mode in PRIVATE:
@@ -538,6 +633,15 @@ def filters(mode, query):
     terms = [w for w in text.split() if w not in ignored and w not in tags]
     if place:
         place = " ".join(w for w in place.split() if w not in ignored)
+    if mode == "sr":
+        return ("Sarkari Result",), terms, place, tags
+    if mode in SCOPE:
+        if "mppsc" in terms:
+            return ("Sarkari Result",), terms, place, tags
+        if topic(query) == "rail":
+            return ("RRB India", "RRB Patna", "Sarkari Result"), terms, place, tags
+        if topic(query) == "aedo":
+            return ("BPSC", "Sarkari Result"), terms, place, tags
     keys = SCOPE.get(mode, (*BOARDS, *LEVER))
     agencies = [k for k in keys if k != "Patna" and normalize(k).split()[0] in terms]
     return agencies or keys, terms, place, tags
@@ -552,6 +656,10 @@ def matches(job, terms, place, tags):
     attrs = normalize(" ".join(job.fields.values()))
     label = normalize(job.title + " " + job.employer)
     tokens = set((label + " " + location + " " + attrs).split())
+    if "rrb" in terms and "ibps" in tokens and "ibps" not in terms:
+        return False
+    if "aedo" in tokens and job.govt and "bihar" in tokens:
+        tokens.add("bpsc")
     if place and not set(place.split()).issubset(set(location.split())):
         return False
     qualifications = {
@@ -604,12 +712,15 @@ async def search(session, cache, mode, query, fetch):
     for key, group in zip(keys, groups):
         if isinstance(group, Exception):
             missing.append(company(key))
-            continue
+            expires, previous = cache.get(("last_jobs", key), (0, []))
+            if expires <= time.monotonic():
+                continue
+            group = [replace(j, cached=True, apply="") for j in previous]
         for job in group:
             if not matches(job, terms, place, tags):
                 continue
             # Several distinct UPSC adverts may share one application portal.
-            identity = (
+            identity = job.detail_url or (
                 (job.employer, normalize(job.title))
                 if job.govt
                 else job.apply.split("?")[0]
@@ -619,8 +730,26 @@ async def search(session, cache, mode, query, fetch):
             if identity not in unique or (job.apply and not unique[identity].apply):
                 unique[identity] = job
 
+    # When the index fails, look up the known notice on the source itself.
+    # No local placeholder, and never promote an unavailable listing to a vacancy.
+    which = topic(query)
+    if (
+        which
+        and "Sarkari Result" in missing
+        and not any(j.detail_url for j in unique.values())
+    ):
+        import sarkari
+
+        article = await sarkari.recover(session, cache, which)
+        if not article and not unique:
+            article = sarkari.reference(which)
+        if article and matches(article, terms, place, tags):
+            unique[article.detail_url] = article
+
     def score(job):
         return (
+            job.cached,
+            0 if which == "rail" and "group d" in normalize(job.title) else 1,
             not job.can_apply(),
             job.end or date.max,
             -sum(w in normalize(job.title).split() for w in terms),

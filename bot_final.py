@@ -35,6 +35,7 @@ import channel
 import display
 import hub
 import job_ui
+import job_updates
 import link_payments
 import random_chat
 import sources as src
@@ -197,7 +198,10 @@ def page_view(token, scope, page):
 
 async def edit(msg, text, markup=None):
     try:
-        await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+        extra = {"entities": text.bold()} if isinstance(text, job_ui.NoticeText) else {}
+        await msg.edit_text(
+            text, reply_markup=markup, disable_web_page_preview=True, **extra
+        )
     except BadRequest as e:
         if "message is not modified" not in str(e).lower():
             raise
@@ -681,9 +685,15 @@ COMMANDS = {
 async def start(app):
     app.bot_data["db"] = channel.database()
     support.configure(app)
+    job_updates.setup(app.bot_data["db"])
+    app.bot_data["feed_cache"] = {}
     room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
     room.task = asyncio.create_task(room.housekeeping())
     app.bot_data["session"] = aiohttp.ClientSession()
+    if app.bot_data.get("enable_refresh"):
+        app.bot_data["refresh_job"] = asyncio.create_task(
+            job_updates.loop(app.bot_data)
+        )
     try:
         await app.bot.set_my_commands([BotCommand(k, v) for k, v in COMMANDS.items()])
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
@@ -706,6 +716,9 @@ async def start(app):
 
 
 async def stop(app):
+    if refresh := app.bot_data.get("refresh_job"):
+        refresh.cancel()
+        await asyncio.gather(refresh, return_exceptions=True)
     if room := app.bot_data.get("room"):
         tasks = [room.task] + [
             p.timer_task for p in room.users.values() if p.timer_task
@@ -737,11 +750,22 @@ async def on_error(update, ctx):
             pass
 
 
+async def receive_post(update, ctx):
+    if not await job_updates.ingest(update, ctx):
+        await channel.on_post(update, ctx)
+
+
+async def receive_forward(update, ctx):
+    if not await job_updates.ingest(update, ctx):
+        await channel.on_forward(update, ctx)
+
+
 def build(token, request=None):
     builder = Application.builder().token(token).post_init(start).post_shutdown(stop)
     if request:
         builder.request(request).get_updates_request(request)
     app = builder.build()
+    app.bot_data["enable_refresh"] = request is None
     app.add_handler(
         MessageHandler(
             filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, support.handle
@@ -763,7 +787,7 @@ def build(token, request=None):
         group=-1,
     )
     app.add_handler(CallbackQueryHandler(random_chat.guard), group=-1)
-    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POSTS, channel.on_post))
+    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POSTS, receive_post))
     app.add_handler(
         CommandHandler(
             [*COMMANDS, *ALIASES, "remove"], command, filters=filters.UpdateType.MESSAGE
@@ -774,7 +798,7 @@ def build(token, request=None):
     app.add_handler(
         MessageHandler(
             filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE & filters.FORWARDED,
-            channel.on_forward,
+            receive_forward,
         )
     )
     app.add_handler(

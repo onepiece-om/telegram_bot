@@ -72,6 +72,10 @@ def govt_menu(scope):
     rows = {
         "govt": [
             [browse("All government listings", "allgovt")],
+            [browse("SarkariExam + Sarkari Result · Jobs", "sr")],
+            [browse("Results", "results"), browse("Admit cards", "admit")],
+            [browse("Answer keys", "keys"), browse("Exam notices", "exams")],
+            [browse("SarkariExam · Imported jobs", "imports")],
             [btn("Bihar Govt", "bihar"), btn("Central Govt", "central")],
             [browse("Railways", "rrb"), browse("Banking", "ibps")],
         ],
