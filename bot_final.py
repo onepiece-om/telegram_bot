@@ -62,7 +62,7 @@ Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Ad
 /online name searches the web sources only.
 /random picks a video. /popular shows Archive titles.
 /videos opens all categories. /id shows your user ID.
-/support · Private help and data requests. /paysupport · Star payments.
+/support · Choose whether to share your first name, then describe the problem. Direct /support text hides your name. /paysupport · Star payments.
 
 Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
 ABOUT = "Multi Bot · Videos, Padhai, Jobs and age-separated Random Chat. /privacy for chat data. Video search · Internet Archive, optional YouTube and TMDB, plus connected channels. Streaming data via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB."
@@ -313,7 +313,7 @@ async def command(update, ctx):
             "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
             "The bot processes Telegram IDs and messages. No end-to-end secrecy. Chat profiles and matches are temporary. IDs, age group (under 10, each age from 10 to 17, or adult), timestamp and conflicting age flags can persist to prevent switching. Reports, blocks and bans retain account IDs. Telegram may retain messages. "
             "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services.\n\n"
-            "For help or a manual data deletion request, use /support in private. The operator receives your Telegram user ID and message. Reply routing IDs and timestamps expire after 7 days and are removed on startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
+            "For help or a manual data deletion request, use /support in private. The operator receives your message, Telegram ID, topic and time in a private group with the bot. You can choose to include your Telegram first name. For known under-18 accounts it stays hidden. Ticket status, routing IDs and timestamps expire after 7 days per message and are removed at startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
         )
     elif name == "about":
         await update.message.reply_text(ABOUT)
@@ -748,6 +748,13 @@ def build(token, request=None):
         ),
         group=-2,
     )
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & filters.ChatType.GROUPS, support.group
+        ),
+        group=-2,
+    )
+    app.add_handler(CallbackQueryHandler(support.callback, pattern=r"^sup:"), group=-2)
     app.add_handler(PreCheckoutQueryHandler(link_payments.precheckout), group=-1)
     app.add_handler(
         MessageHandler(

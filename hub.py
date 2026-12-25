@@ -1,5 +1,6 @@
 """Study and jobs menus. Chat is intercepted before search."""
 
+from telegram import InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
 
 import resources as r
@@ -14,7 +15,7 @@ def home():
         [
             [btn("🎬 Videos", "videos"), btn("📚 Padhai", "study")],
             [btn("💼 Jobs", "jobs"), btn("💬 Random Chat", "chat")],
-            [btn("Help", "help")],
+            [btn("Help", "help"), B("Support", callback_data="sup:open")],
         ]
     )
 

@@ -44,4 +44,4 @@ if __name__ == "__main__":
         update(Path(__file__).resolve().with_name(".env"), number)
     except (OSError, ValueError) as e:
         raise SystemExit(str(e)) from None
-    print("Support recipient saved. After restart, check /support from your account.")
+    print("Support owner saved. After restart, send /bindsupport@FindBuddyOm_bot in the private support group.")

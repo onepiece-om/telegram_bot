@@ -17,6 +17,7 @@ CID = -1001234567890
 USER = {"id": 15, "first_name": "Guest", "is_bot": False}
 SELF = {"id": 22, "first_name": "Search", "is_bot": True, "username": "search_test_bot"}
 CHAT = {"id": 15, "type": "private"}
+INBOX = {"id": -77889, "type": "group", "title": "FindBuddy Support"}
 CHANNEL = {"id": CID, "type": "channel", "title": "Test"}
 VIDEO = {
     "file_id": "video",
@@ -37,6 +38,9 @@ POST = {
 class Network(BaseRequest):
     def __init__(self):
         self.calls = []
+        self.count = 2
+        self.group_public = False
+        self.creator = 15
         self.public = True
         self.member = True
         self.protected = False
@@ -54,6 +58,22 @@ class Network(BaseRequest):
         result = True
         if name == "getMe":
             result = SELF
+        elif name == "getChat" and p["chat_id"] == INBOX["id"]:
+            result = {**INBOX, "accent_color_id": 1, "max_reaction_count": 3}
+            if self.group_public:
+                result["username"] = "open_group"
+        elif name == "getChatAdministrators":
+            result = [
+                {
+                    "status": "creator",
+                    "user": {**USER, "id": self.creator},
+                    "is_anonymous": False,
+                }
+            ]
+        elif name == "getChatMemberCount":
+            result = self.count
+        elif name == "getChatMember" and p["chat_id"] == INBOX["id"]:
+            result = {"user": SELF, "status": "member"}
         elif name == "getChat":
             result = {
                 **CHANNEL,
@@ -619,6 +639,355 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 _, p = await self.message(cmd)
                 self.assertIn(expected, str(p))
 
+    async def bind_support(self):
+        self.app.bot_data["support_owner"] = 15
+        _, ack = await self.say(15, "/bindsupport@search_test_bot", chat=INBOX)
+        self.assertIn("Support group connected", ack["text"])
+
+    async def test_support_no_fallback(self):
+        self.app.bot_data["support_owner"] = 15
+        _, ack = await self.say(16, "/support private request")
+        self.assertIn("unavailable", ack["text"])
+        self.assertEqual(ack["chat_id"], 16)
+        self.assertFalse(any(p.get("chat_id") == 15 for _, p in self.net.calls))
+        _, ack = await self.say(15, "/support")
+        self.assertIn("/bindsupport", ack["text"])
+        await self.say(17, "/bindsupport", chat=INBOX)
+        await self.say(15, "/bindsupport", chat=INBOX, via_bot=SELF)
+        self.assertIsNone(
+            self.room.db.execute("SELECT chat FROM support_inbox").fetchone()
+        )
+        self.net.creator = 17
+        _, ack = await self.say(15, "/bindsupport", chat=INBOX)
+        self.assertIn("Could not verify", ack["text"])
+        self.net.creator = 15
+        self.net.group_public = True
+        _, ack = await self.say(15, "/bindsupport", chat=INBOX)
+        self.assertIn("Could not verify", ack["text"])
+        self.net.group_public = False
+        self.net.count = 3
+        _, ack = await self.say(15, "/bindsupport", chat=INBOX)
+        self.assertIn("Could not verify", ack["text"])
+        self.assertIsNone(
+            self.room.db.execute("SELECT chat FROM support_inbox").fetchone()
+        )
+
+    async def test_group_shortcut_and_rebind(self):
+        with patch.dict(INBOX, {"id": -1001234567801, "type": "supergroup"}):
+            await self.bind_support()
+            db = self.room.db
+            first = db.execute("SELECT anchor FROM support_inbox").fetchone()[0]
+            self.assertTrue(first)
+            _, p = await self.say(15, "/group@search_test_bot")
+            self.assertEqual(p["chat_id"], 15)
+            self.assertTrue(p["protect_content"])
+            button = p["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(button["url"], f"https://t.me/c/1234567801/{first}")
+            await self.bind_support()
+            _, p = await self.say(15, "/group")
+            self.assertNotIn(button["url"], str(p))
+            n = len(self.net.calls)
+            await self.say(15, "/group", chat=INBOX)
+            self.assertEqual(len(self.net.calls), n)
+            self.assertFalse(
+                any("invite" in method.lower() for method, _ in self.net.calls)
+            )
+
+    async def test_group_shortcut_authorization(self):
+        with patch.dict(INBOX, {"id": -1001234567801, "type": "supergroup"}):
+            await self.bind_support()
+            n = len(self.net.calls)
+            with patch.object(channel, "ADMINS", {15, 17}):
+                for uid, text, kw in [
+                    (17, "/group", {}),
+                    (16, "/group 15", {}),
+                    (15, "/group", {"via_bot": SELF}),
+                    (
+                        15,
+                        "/group",
+                        {
+                            "forward_origin": {
+                                "type": "user",
+                                "date": 1750000000,
+                                "sender_user": USER,
+                            }
+                        },
+                    ),
+                ]:
+                    _, p = await self.say(uid, text, **kw)
+                    self.assertIn("denied", p["text"])
+                    self.assertEqual(p["chat_id"], uid)
+            self.assertTrue(
+                all(method == "sendMessage" for method, _ in self.net.calls[n:])
+            )
+            await self.say(15, "/group 15")
+            self.net.count = 3
+            await self.say(15, "/group")
+            self.net.count = 2
+            self.net.group_public = True
+            await self.say(15, "/group")
+            self.net.group_public = False
+            self.net.creator = 17
+            await self.say(15, "/group")
+            self.assertNotIn("t.me/", str(self.net.calls[n:]))
+            self.assertNotIn("reply_markup", str(self.net.calls[n:]))
+
+    async def test_group_basic_or_unset(self):
+        self.app.bot_data["support_owner"] = 15
+        _, p = await self.say(15, "/group")
+        self.assertIn("Cannot verify", p["text"])
+        await self.bind_support()
+        _, p = await self.say(15, "/group")
+        self.assertIn("basic group", p["text"])
+        self.assertNotIn("t.me/", str(p))
+
+    async def test_group_previous_install(self):
+        import support
+
+        with (
+            patch.dict(INBOX, {"id": -1001234567801, "type": "supergroup"}),
+            patch.dict(os.environ, {"SUPPORT_USER_ID": "15"}),
+        ):
+            db = self.room.db
+            with db:
+                db.execute("DROP TABLE support_inbox")
+                db.execute(
+                    "CREATE TABLE support_inbox(bot INTEGER PRIMARY KEY,owner INTEGER,chat INTEGER)"
+                )
+                db.execute("INSERT INTO support_inbox VALUES(22,15,?)", (INBOX["id"],))
+            support.configure(self.app)
+            _, p = await self.say(15, "/group")
+            self.assertIn("t.me/c/1234567801/", str(p))
+            support.configure(self.app)
+            _, p2 = await self.say(15, "/group")
+            self.assertEqual(p["reply_markup"], p2["reply_markup"])
+            self.assertEqual(
+                sum(
+                    method == "sendMessage" and params["chat_id"] == INBOX["id"]
+                    for method, params in self.net.calls
+                ),
+                1,
+            )
+
+    async def test_group_recheck(self):
+        await self.bind_support()
+        n = len(self.net.calls)
+        self.net.count = 3
+        _, p = await self.say(16, "/support private request")
+        self.assertIn("unavailable", p["text"])
+        self.net.count = 2
+        self.net.group_public = True
+        _, p = await self.say(16, "/support private request")
+        self.assertIn("unavailable", p["text"])
+        self.net.group_public = False
+        from telegram.error import TimedOut
+
+        with patch.object(
+            type(self.app.bot), "get_chat_member_count", side_effect=TimedOut()
+        ):
+            _, p = await self.say(16, "/support private request")
+        self.assertIn("unavailable", p["text"])
+        self.assertFalse(
+            any("private request" in str(p) for _, p in self.net.calls[n:])
+        )
+        self.assertIsNone(
+            self.room.db.execute("SELECT ticket FROM support_routes").fetchone()
+        )
+
+    async def test_group_auth_and_persistence(self):
+        import support
+
+        await self.bind_support()
+        with patch.dict(os.environ, {"SUPPORT_USER_ID": "15"}):
+            support.configure(self.app)
+        await self.say(16, "/support problem")
+        sent = self.net.calls[-2][1]
+        self.assertEqual(sent["chat_id"], INBOX["id"])
+        mid, token = self.room.db.execute(
+            "SELECT mid,ticket FROM support_routes"
+        ).fetchone()
+        ticket = {
+            **BASE,
+            "message_id": mid,
+            "chat": INBOX,
+            "from": SELF,
+            "text": sent["text"],
+        }
+        data = "sup:resolve:" + token
+        n = len(self.net.calls)
+        await self.say(17, "wrong person", chat=INBOX, reply_to_message=ticket)
+        await self.say(
+            15, "wrong group", chat={**INBOX, "id": -468}, reply_to_message=ticket
+        )
+        await self.say(15, "private reply", reply_to_message=ticket)
+        await self.say(
+            15, "test", chat=INBOX, reply_to_message={**ticket, "message_id": mid + 1}
+        )
+        for uid, chat in [(17, INBOX), (15, CHAT), (15, {**INBOX, "id": -468})]:
+            await self.send(
+                callback_query={
+                    "id": "bad",
+                    "chat_instance": "bad",
+                    "from": {**USER, "id": uid},
+                    "message": {**ticket, "chat": chat},
+                    "data": data,
+                }
+            )
+        self.net.count = 3
+        await self.say(15, "blocked", chat=INBOX, reply_to_message=ticket)
+        await self.send(
+            callback_query={
+                "id": "bad",
+                "chat_instance": "bad",
+                "from": USER,
+                "message": ticket,
+                "data": data,
+            }
+        )
+        self.assertFalse(any(p.get("chat_id") == 16 for _, p in self.net.calls[n:]))
+        self.assertEqual(
+            self.room.db.execute("SELECT state FROM support_routes").fetchone(),
+            ("Open",),
+        )
+        self.net.count = 2
+        _, p = await self.say(15, "/support@search_test_bot", chat=INBOX)
+        self.assertIn("Open 1", p["text"])
+        self.assertEqual(p["chat_id"], INBOX["id"])
+
+    async def choose_support(self, uid, action="name"):
+        _, p = await self.say(uid, "/support")
+        key = next(
+            b["callback_data"]
+            for row in p["reply_markup"]["inline_keyboard"]
+            for b in row
+            if b["callback_data"].startswith("sup:" + action + ":")
+        )
+        _, msg = await self.send(
+            callback_query={
+                "id": "support",
+                "chat_instance": "test",
+                "data": key,
+                "from": {**USER, "id": uid},
+                "message": {
+                    **BASE,
+                    "chat": {**CHAT, "id": uid},
+                    "from": SELF,
+                    "text": p["text"],
+                },
+            }
+        )
+        return msg
+
+    async def test_support_named_flow(self):
+        await self.bind_support()
+        await self.choose_support(16)
+        _, ack = await self.say(16, "Jobs in Patna not loading")
+        sent = self.net.calls[-2][1]
+        db = self.room.db
+        mid, token = db.execute("SELECT mid,ticket FROM support_routes").fetchone()
+        self.assertIn(token, ack["text"])
+        self.assertIn(token, sent["text"])
+        self.assertIn("Name · Guest", sent["text"])
+        self.assertIn("· Jobs", sent["text"])
+        self.assertIn("IST", sent["text"])
+        self.assertEqual(sent["chat_id"], INBOX["id"])
+        ticket = {
+            **BASE,
+            "message_id": mid,
+            "chat": INBOX,
+            "from": SELF,
+            "text": sent["text"],
+        }
+        await self.say(15, "Try again please", chat=INBOX, reply_to_message=ticket)
+        answer = self.net.calls[-2][1]
+        self.assertEqual(answer["chat_id"], 16)
+        self.assertIn(token, answer["text"])
+        self.assertIn("Answered 1", (await self.say(15, "/support"))[1]["text"])
+        user_reply = {
+            **BASE,
+            "chat": {**CHAT, "id": 16},
+            "from": SELF,
+            "text": answer["text"],
+        }
+        await self.say(16, "Same problem", reply_to_message=user_reply)
+        self.assertIn(token, self.net.calls[-2][1]["text"])
+        self.assertIn("Open 1", (await self.say(15, "/support"))[1]["text"])
+        act = sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        await self.send(
+            callback_query={
+                "id": "fake",
+                "chat_instance": "test",
+                "data": act,
+                "from": {**USER, "id": 16},
+                "message": {**ticket, "chat": {**CHAT, "id": 16}},
+            }
+        )
+        self.assertEqual(
+            db.execute("SELECT state FROM support_routes").fetchone()[0], "Open"
+        )
+        _, closed = await self.send(
+            callback_query={
+                "id": "real",
+                "chat_instance": "test",
+                "data": act,
+                "from": USER,
+                "message": ticket,
+            }
+        )
+        self.assertIn("Resolved", closed["text"])
+        self.assertEqual(closed["chat_id"], 16)
+        self.assertIn("Resolved 1", (await self.say(15, "/support"))[1]["text"])
+        self.assertIn(
+            "resolved",
+            (await self.say(15, "retry", chat=INBOX, reply_to_message=ticket))[1][
+                "text"
+            ],
+        )
+        self.assertIn(
+            "closed",
+            (await self.say(16, "again", reply_to_message=user_reply))[1]["text"],
+        )
+        self.assertNotIn(
+            "Guest", str(db.execute("SELECT * FROM support_routes").fetchall())
+        )
+
+    async def test_support_hidden_and_cancel(self):
+        await self.bind_support()
+        await self.choose_support(16, "hide")
+        await self.say(16, "Video not loading")
+        self.assertIn("Name · Not shared", self.net.calls[-2][1]["text"])
+        self.assertNotIn("Guest", self.net.calls[-2][1]["text"])
+        msg = await self.choose_support(16, "cancel")
+        self.assertIn("cancelled", msg["text"])
+        await self.youth(62, 13)
+        await self.say(62, "/exit")
+        _, p = await self.say(62, "/support")
+        self.assertIn("Name hidden", p["text"])
+        await self.say(62, "Please help with study")
+        self.assertNotIn("Guest", self.net.calls[-2][1]["text"])
+        self.assertIn("Not shared", self.net.calls[-2][1]["text"])
+
+    async def test_support_migration(self):
+        import time
+
+        import support
+
+        db = self.room.db
+        with db:
+            db.execute("DROP TABLE support_routes")
+            db.execute(
+                "CREATE TABLE support_routes(owner INTEGER,mid INTEGER,requester INTEGER,created INTEGER, PRIMARY KEY(owner,mid))"
+            )
+            db.execute(
+                "INSERT INTO support_routes VALUES (15,11,16,?)", (int(time.time()),)
+            )
+        support.configure(self.app)
+        support.configure(self.app)
+        self.assertEqual(
+            db.execute("SELECT ticket,state FROM support_routes").fetchone(),
+            ("OLD11", "Open"),
+        )
+
     async def test_support_disabled(self):
         self.app.bot_data["support_owner"] = 0
         _, p = await self.say(16, "/support hello")
@@ -626,14 +995,20 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p["chat_id"], 16)
 
     async def test_support_private_reply(self):
-        self.app.bot_data["support_owner"] = 15
-        _, p = await self.say(16, "/support")
+        await self.bind_support()
+        p = await self.choose_support(16, "hide")
         self.assertIn("force_reply", str(p["reply_markup"]))
-        parent = {**BASE, "chat": {**CHAT, "id": 16}, "from": SELF, "text": p["text"]}
+        parent = {
+            **BASE,
+            "message_id": self.app.user_data[16]["flow"]["prompt"],
+            "chat": {**CHAT, "id": 16},
+            "from": SELF,
+            "text": p["text"],
+        }
         _, p = await self.say(16, "Please delete my data", reply_to_message=parent)
         self.assertIn("Request sent", p["text"])
         sent = self.net.calls[-2][1]
-        self.assertEqual(sent["chat_id"], 15)
+        self.assertEqual(sent["chat_id"], INBOX["id"])
         self.assertIn("Please delete my data", sent["text"])
         db = self.app.bot_data["db"]
         mid = db.execute(
@@ -645,24 +1020,26 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         ticket = {
             **BASE,
             "message_id": mid,
-            "chat": CHAT,
+            "chat": INBOX,
             "from": SELF,
             "text": sent["text"],
         }
         _, p = await self.say(17, "fake", reply_to_message=ticket)
         self.assertIn("Only the assigned", p["text"])
-        _, p = await self.say(15, "Request received", reply_to_message=ticket)
+        _, p = await self.say(
+            15, "Request received", chat=INBOX, reply_to_message=ticket
+        )
         self.assertIn("Reply sent", p["text"])
         result = self.net.calls[-2][1]
         self.assertEqual(result["chat_id"], 16)
         self.assertIn("Request received", result["text"])
-        self.assertNotIn("15", result["text"])
+        self.assertNotIn("User ID · 15", result["text"])
         db.execute("UPDATE support_routes SET created=0")
-        _, p = await self.say(15, "retry", reply_to_message=ticket)
+        _, p = await self.say(15, "retry", chat=INBOX, reply_to_message=ticket)
         self.assertIn("expired", p["text"])
 
     async def test_support_chat_isolation(self):
-        self.app.bot_data["support_owner"] = 15
+        await self.bind_support()
         await self.say(16, "/chat")
         _, p = await self.say(16, "/support secret")
         self.assertIn("/exit", p["text"])
@@ -671,7 +1048,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(bot.sessions)
 
     async def test_support_limit_and_menu(self):
-        self.app.bot_data["support_owner"] = 15
+        await self.bind_support()
         _, p = await self.say(15, "/support")
         self.assertIn("inbox connected", p["text"])
         for _ in range(3):
@@ -1129,12 +1506,14 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(bot.sessions)
 
     async def test_youth_support(self):
-        self.app.bot_data["support_owner"] = 15
+        await self.bind_support()
         await self.youth(61, 16)
         await self.say(61, "/exit")
         n = len(self.net.calls)
         await self.say(61, "/support example.org")
-        self.assertFalse(any(p.get("chat_id") == 15 for _, p in self.net.calls[n:]))
+        self.assertFalse(
+            any(p.get("chat_id") in (15, INBOX["id"]) for _, p in self.net.calls[n:])
+        )
         _, p = await self.say(61, "/support Delete my data")
         self.assertIn("Request sent", p["text"])
         mid = self.room.db.execute(
@@ -1143,12 +1522,14 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         ticket = {
             **BASE,
             "message_id": mid,
-            "chat": CHAT,
+            "chat": INBOX,
             "from": SELF,
             "text": self.net.calls[-2][1]["text"],
         }
-        _, p = await self.say(15, "https://example.org", reply_to_message=ticket)
-        self.assertEqual(p["chat_id"], 15)
+        _, p = await self.say(
+            15, "https://example.org", chat=INBOX, reply_to_message=ticket
+        )
+        self.assertEqual(p["chat_id"], INBOX["id"])
         self.assertIn("Restricted", p["text"])
 
     async def test_age_explicit_boundary(self):

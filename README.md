@@ -52,7 +52,7 @@ Private chat mein **Start** dabayein. Active Random Chat ko chhodne ke liye /exi
 
 Python service, Dockerfile or Procfile worker mein se sirf ek start karein. Docker mein persistent volume ko /app/data par UID 10001 ke liye writable rakhein. .env.example sirf template hai. Token ko hosting dashboard mein secret ke taur par set karein, Git mein nahi. Purana bot pehle stop karein.
 
-For Codespaces, upload FindBuddy-Update.zip at the telegram_bot repository root and run python3 FindBuddy-Update.zip --push. The installer updates supported versions, verifies origin/main and removes its ZIP. Keep .env on the server only. Python 3.11 ya 3.12 use karke us folder se run karein jahan `bot_final.py` hai. Project ki saari Python files saath rakhein.
+For Codespaces, upload FindBuddy-Private.zip at the telegram_bot repository root and run python3 FindBuddy-Private.zip --push. The installer updates supported versions, verifies origin/main and removes its ZIP. Keep .env on the server only. Python 3.11 ya 3.12 use karke us folder se run karein jahan `bot_final.py` hai. Project ki saari Python files saath rakhein.
 
     python -m pip install -r requirements.txt
     python bot_final.py
@@ -134,11 +134,22 @@ Send /id in your private chat with FindBuddy. On the Oracle server, after deploy
 
     .venv/bin/python setup_support.py && sudo systemctl restart telegrambot
 
-Enter your numeric user ID at the prompt. This changes only SUPPORT_USER_ID in the existing server .env. Never upload that file. Your username can change. Check /support from your own account and look for “Support inbox connected”. The recipient must have started the bot. This role grants no moderation, channel or refund permissions.
+Enter your numeric user ID at the prompt. This changes only SUPPORT_USER_ID in the existing server .env. Never upload that file. Your username can change. Start the bot with that account. Create a new private Telegram group named FindBuddy Support and add only @FindBuddyOm_bot. As group creator, send `/bindsupport@FindBuddyOm_bot` in the group under your own identity. Look for “Support group connected”. If the bot cannot be added, enable joining groups in BotFather. Telegram group privacy mode can stay enabled.
 
-Users can open /support in private and reply to the prompt or send /support followed by a question. Use /exit first if Random Chat is open. Messages must be typed text of up to 1,500 characters, at most three requests in five minutes per user. For restricted ages, both support messages and replies use the stricter 500-character text filter. For Stars use /paysupport. As the operator, use Telegram Reply on a request within seven days. The bot sends only the text you type. Do not sign replies with private information.
+### Open your private inbox
 
-The operator gets the user's Telegram ID and request text. The bot stores only routing IDs and a timestamp in SQLite, expiring after seven days with cleanup at startup or the next support exchange. Telegram may keep the messages. Review and handle data access and deletion requests manually. The bot does not automatically delete user data when someone sends a request.
+For the shortcut, use a private supergroup. On Telegram clients with the option, turn on Topics before connecting the group. Keep Group Type set to Private at all times. Send `/bindsupport@FindBuddyOm_bot` inside that group, then send `/group` in your one-to-one chat with FindBuddy. Keep the bot’s confirmation message. Bind again if it is deleted. An existing binding without a saved confirmation gets a single new marker on first use. Basic groups still accept support tickets but do not have a direct message link. After a group ID change, reconnect and ask users with old open requests to resubmit them.
+
+The shortcut is a private message link, which gives no new membership. The bot never creates a join link. Only the configured SUPPORT_USER_ID who also owns the group can use it. Other ADMIN_IDS do not grant inbox access. Forwarded requests, typed IDs and usernames cannot authenticate an account. Telegram manages visibility and previous invitation links. Revoke unused invitations in Telegram and never share access.
+
+The bot checks group privacy, group creator, bot membership and a count of exactly two before ticket delivery, replies and resolution. It stores the binding in SQLite across restarts. Only this owner can bind a replacement group. Never invite others or share invite links. Telegram history may expose older tickets to someone you add. When verification fails the bot stops new deliveries and never falls back to personal messages. After a group ID change, bind the group again. Old personal tickets or tickets from a replaced group need a fresh request. Test with a second account in a private bot chat without adding that account to the group.
+ This role grants no moderation, channel or refund permissions.
+
+Open Support from the main menu or send /support privately. After /exit from Random Chat, choose whether to share your Telegram first name. Known under-18 users skip the name option. Respond within ten minutes, or /cancel. Direct /support followed by a message omits your name. Every request includes your numeric ID and typed message, so hiding your name is not anonymity. Do not share passwords or payment credentials. /report handles partner safety and /paysupport handles Stars receipts separately.
+
+Support assigns a reference and suggests a topic from the first message. The operator sees the time in India, topic, text, ID and optional name. Use Telegram Reply on the bot’s ticket inside the group to respond privately via FindBuddy. A user's reply to that response reopens the same ticket if it has not been resolved or expired. Mark resolved closes the ticket and notifies the user. /support in the operator account shows counts by status. Avoid sending personal contact information in replies.
+
+Support accepts three messages per user per five minutes, up to 1,500 characters each. Restricted accounts have the stricter 500-character text filter in both directions. The database keeps routing IDs, ticket reference, status and timestamp for seven days per message. Expired rows are removed at startup or the next support exchange. Names and text are not saved in the support database. Telegram may retain messages. Privacy and deletion requests require manual review.
 
 ## City names
 
