@@ -160,6 +160,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         self.app = bot.build("22:OFFLINE", self.net)
         await self.app.initialize()
         await bot.start(self.app)
+        # Existing search tests exercise the saved Skip path. New users have no row.
+        bot.prefs.save(self.app.bot_data["db"],SELF["id"],USER["id"],(None,None,None))
         self.errors = []
 
         async def capture(update, ctx):

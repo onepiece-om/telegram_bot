@@ -66,19 +66,62 @@ def get_int(d, key, default=0):
         return default
 
 
+MOVIE_MIN = 90 * 60
+YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+
+
 def runtime_seconds(val):
-    val = str(val).strip()
-    if not val:
-        return None
-    try:
-        parts = val.split(":")
-        if len(parts) == 3:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(float(parts[2]))
-        if len(parts) == 2:
-            return int(parts[0]) * 60 + int(float(parts[1]))
-        return int(float(val))
-    except (ValueError, TypeError, OverflowError):
-        return None
+    """Seconds, m:ss, h:mm:ss, ISO 8601, or explicitly labelled h/m/s."""
+    raw = str(val).strip().lower()
+    if re.fullmatch(r"\d{1,7}(?:\.\d+)?", raw):
+        return int(float(raw))
+    clock = re.fullmatch(r"(?:(\d{1,3}):)?(\d{1,4}):([0-5]\d)(?:\.\d+)?", raw)
+    if clock:
+        h, m, sec = clock.groups()
+        if h and int(m) > 59:
+            return None
+        return int(h or 0) * 3600 + int(m) * 60 + int(sec)
+    iso = re.fullmatch(
+        r"pt(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,7})(?:\.\d+)?s)?", raw
+    )
+    units = iso or re.fullmatch(
+        r"(?:(\d{1,3})\s*h(?:ours?|rs?)?\s*)?(?:(\d{1,5})\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d{1,7})\s*s(?:ec(?:ond)?s?)?)?",
+        raw,
+    )
+    if units and any(units.groups()):
+        h, m, sec = units.groups()
+        return int(h or 0) * 3600 + int(m or 0) * 60 + int(sec or 0)
+    return None
+
+
+def movie_time(seconds):
+    hours, mins = divmod(seconds // 60, 60)
+    return f"{hours}h {mins:02d}m"
+
+
+async def fill_lengths(rows, lookup):
+    """Limit per-search enrichment work and isolate slow or unavailable records."""
+    gate = asyncio.Semaphore(4)
+
+    async def load(row):
+        try:
+            async with gate:
+                async with asyncio.timeout(3):
+                    row["seconds"] = await lookup(row["ref"])
+        except (
+            TimeoutError,
+            aiohttp.ClientError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            OSError,
+        ):
+            pass
+
+    async with asyncio.TaskGroup() as group:
+        for row in [r for r in rows if r.get("seconds") is None][:12]:
+            group.create_task(load(row))
+    return [row for row in rows if movie_ok(row)]
 
 
 def truncate(text, limit=300):
@@ -93,7 +136,7 @@ def truncate(text, limit=300):
 # Key, menu label, search terms used in addition to a user's title.
 TYPES = {
     "all": ("All videos", ""),
-    "movies": ("Movies", "full movie"),
+    "movies": ("Movies · 90 min+", "full movie"),
     "shows": ("TV & web series", "TV series"),
     "episodes": ("Episodes", "episode"),
     "shorts": ("Shorts & clips", "shorts"),
@@ -185,9 +228,23 @@ EP = re.compile(
     re.IGNORECASE,
 )
 BAD_MOVIE = re.compile(
-    r"\b(?:trailer|teaser|episode|review|clip|short film|cam|camrip|hdcam|ts|tsrip|predvd|dvdscr|r5|tc|telecine)\b",
+    r"\b(?:trailers?|teasers?|episodes?|reviews?|clips?|short film|shorts|interviews?|behind the scenes|highlights|s\d+e\d+|cam|camrip|hdcam|ts|tsrip|predvd|dvdscr|r5|tc|telecine)\b",
     re.IGNORECASE,
 )
+
+
+def movie_title(title):
+    return not (BAD_MOVIE.search(str(title).replace("_", " ")) or EP.search(str(title)))
+
+
+def movie_ok(row):
+    seconds = row.get("seconds")
+    return (
+        isinstance(seconds, int)
+        and seconds >= MOVIE_MIN
+        and row.get("kind") != "Series"
+        and movie_title(row["title"])
+    )
 
 
 def normalize(value):
@@ -275,10 +332,8 @@ async def archive(session, key, query, popular=False):
         title = str(gv(d, "title"))
         if not ident or not title:
             continue
-        if key == "movies":
-            length = runtime_seconds(gv(d, "runtime"))
-            if BAD_MOVIE.search(title) or (length is not None and length < 2400):
-                continue
+        if key == "movies" and not movie_title(title):
+            continue
         path = quote(str(ident), safe="")
         language = normalize(
             str(d.get("language", "")) + " " + title + " " + str(d.get("subject", ""))
@@ -289,6 +344,7 @@ async def archive(session, key, query, popular=False):
                 ident,
                 title,
                 year=str(gv(d, "year")),
+                seconds=runtime_seconds(gv(d, "runtime")) if key == "movies" else None,
                 info=truncate(gv(d, "description"), 390),
                 url="https://archive.org/details/" + path,
                 poster=ARCHIVE_THUMB + path,
@@ -297,12 +353,32 @@ async def archive(session, key, query, popular=False):
         )
     if key != "all" and not popular:
         results.sort(key=lambda x: not x["hindi"])
+    if key == "movies":
+
+        async def length(ident):
+            data = await fetch(session, ARCHIVE_META + quote(ident, safe=""))
+            files = archive_files(data)
+            if not files:
+                return None
+            lengths = [
+                runtime_seconds(f.get("length"))
+                for f in files
+                if movie_title(f["name"])
+            ]
+            known = [duration for duration in lengths if duration is not None]
+            if known:
+                return max(known)
+            return (
+                runtime_seconds(gv(data.get("metadata", {}), "runtime"))
+                if len(files) == 1 and movie_title(files[0]["name"])
+                else None
+            )
+
+        results = await fill_lengths(results, length)
     return results[:25]
 
 
-async def archive_links(session, ident):
-    path = quote(ident, safe="")
-    data = await fetch(session, ARCHIVE_META + path)
+def archive_files(data):
     if data.get("is_dark") or data.get("metadata", {}).get(
         "access-restricted-item"
     ) in ("true", "1", True):
@@ -315,6 +391,20 @@ async def archive_links(session, ident):
         .lower()
         .endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ogv"))
     ]
+    return files
+
+
+async def archive_links(session, ident, movies=False):
+    path = quote(ident, safe="")
+    data = await fetch(session, ARCHIVE_META + path)
+    files = archive_files(data)
+    if movies:
+        files = [
+            f
+            for f in files
+            if movie_title(f["name"])
+            and (runtime_seconds(f.get("length")) or 0) >= MOVIE_MIN
+        ]
     files.sort(key=lambda f: get_int(f, "size"), reverse=True)
     links = []
     for f in files[:2]:
@@ -352,7 +442,7 @@ async def youtube(session, key, query):
         vid = v.get("id", {}).get("videoId")
         s = v.get("snippet", {})
         title = html.unescape(s.get("title", ""))
-        if not vid or (key == "movies" and BAD_MOVIE.search(title)):
+        if not vid or (key == "movies" and not movie_title(title)):
             continue
         results.append(
             item(
@@ -366,6 +456,23 @@ async def youtube(session, key, query):
                 poster=(s.get("thumbnails", {}).get("high") or {}).get("url"),
             )
         )
+    if key == "movies" and results:
+        data = await fetch(
+            session,
+            YOUTUBE_VIDEOS_URL,
+            part="contentDetails",
+            id=",".join(r["ref"] for r in results),
+            key=YOUTUBE_API_KEY,
+        )
+        durations = {
+            v.get("id"): runtime_seconds(
+                (v.get("contentDetails") or {}).get("duration")
+            )
+            for v in data.get("items", [])
+        }
+        for row in results:
+            row["seconds"] = durations.get(row["ref"])
+        results = [row for row in results if movie_ok(row)]
     return results
 
 
@@ -379,6 +486,8 @@ async def catalog(session, key, query):
     kind = {"movies": "movie", "shows": "tv", "episodes": "tv", "all": "multi"}[key]
     match = EP.search(query)
     title = EP.sub(" ", query).strip()
+    if match and key == "movies":
+        return []
     if match:
         kind = "tv"
     if title:
@@ -394,6 +503,8 @@ async def catalog(session, key, query):
             continue
         path = f"{typ}/{d['id']}"
         name = d.get("title") or d.get("name")
+        if key == "movies" and (typ != "movie" or not movie_title(name)):
+            continue
         year = (d.get("release_date") or d.get("first_air_date") or "")[:4]
         label = "Series" if typ == "tv" else "Film"
         results.append(
@@ -402,16 +513,28 @@ async def catalog(session, key, query):
                 path,
                 name,
                 kind=label,
+                seconds=(
+                    60 * get_int(d, "runtime")
+                    if key == "movies" and get_int(d, "runtime") > 0
+                    else None
+                ),
                 year=year,
                 info=d.get("overview") or "",
                 rating=d.get("vote_average"),
                 url="https://www.themoviedb.org/" + path,
-                poster=POSTER_BASE_URL + d["poster_path"]
-                if d.get("poster_path")
-                else "",
+                poster=(
+                    POSTER_BASE_URL + d["poster_path"] if d.get("poster_path") else ""
+                ),
                 target=[int(match[1]), int(match[2])] if match else None,
             )
         )
+    if key == "movies":
+
+        async def length(path):
+            info = await tmdb(session, path)
+            return 60 * get_int(info, "runtime")
+
+        results = await fill_lengths(results, length)
     return results[:12]
 
 

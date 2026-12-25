@@ -1,0 +1,207 @@
+"""Telegram preference prompts, private storage, search and ranking."""
+
+import unittest
+import sqlite3
+from unittest.mock import patch
+import test_bot as t
+import job_profile as prefs
+import vacancies as v
+import job_updates as ju
+
+
+class JobChoices(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.c = t.TestBot()
+        await self.c.asyncSetUp()
+        self.addCleanup(self.c.doCleanups)
+        self.addAsyncCleanup(self.c.asyncTearDown)
+        self.db = self.c.app.bot_data["db"]
+        prefs.save(self.db, 22, 15, None)
+
+    def stored(self, uid=15):
+        return self.db.execute(
+            "SELECT status,field,edu FROM job_preferences WHERE bot=22 AND uid=?",
+            (uid,),
+        ).fetchone()
+
+    async def select(self, p, *labels):
+        for label in labels:
+            _, p = await self.c.tap(self.c.job_button(p, label))
+        return p
+
+    async def test_pending_private_query_then_government(self):
+        private = [
+            v.Job("Store", "Sales Manager", "Patna"),
+            v.Job(
+                "ABC", "Accountant Trainee", "Patna", body="B.Com. Freshers welcome."
+            ),
+        ]
+        govt = [
+            v.Job("Railways", "Technician", govt=True),
+            v.Job(
+                "BPSC",
+                "Assistant Audit Officer",
+                govt=True,
+                fields={"Qualifications": "B.Com"},
+            ),
+        ]
+        with patch.object(
+            v, "search", side_effect=[(private, [], 1), (govt, [], 1)]
+        ) as req:
+            _, intro = await self.c.message("/private Accountant in Patna")
+            self.assertIn("permission", intro["text"])
+            self.assertIsNone(self.stored())
+            review = await self.select(intro, "Haan", "Fresher", "Accounts", "BCom")
+            self.assertIn("BCom", review["text"])
+            req.assert_not_awaited()
+            self.assertIsNone(self.stored())
+            p = await self.select(review, "Save")
+            self.assertEqual(
+                req.await_args.args[2:4], ("private", "Accountant in Patna")
+            )
+            self.assertEqual(self.stored(), ("fresh", "accounts", "com"))
+            self.assertIn("1. Accountant Trainee", p["text"])
+            self.assertIn("2. Sales Manager", p["text"])
+            self.assertIn("Field + Education + Entry level", p["text"])
+            _, p = await self.c.tap("browse:allgovt")
+            self.assertIn("1. Assistant Audit Officer", p["text"])
+            self.assertIn("2. Technician", p["text"])
+            self.assertEqual(req.await_args.args[2:4], ("govt", ""))
+            self.assertEqual(req.await_count, 2)
+            self.assertEqual(private[0].title, "Sales Manager")
+
+    async def test_browse_skip_and_normal_order(self):
+        jobs = [
+            v.Job("X", "Clerk", govt=True),
+            v.Job("Y", "Finance Officer", govt=True),
+        ]
+        with patch.object(v, "search", return_value=(jobs, [], 1)) as req:
+            _, intro = await self.c.tap("browse:imports")
+            req.assert_not_awaited()
+            p = await self.select(intro, "Skip")
+            self.assertEqual(req.await_args.args[2:4], ("sr", ""))
+            self.assertIn("1. Clerk", p["text"])
+            self.assertNotIn("★", p["text"])
+            self.assertEqual(self.stored(), (None, None, None))
+            _, p = await self.c.message("/private Clerk")
+            self.assertEqual(req.await_count, 2)
+            _, p = await self.c.message("/jobprofile")
+            await self.select(p, "Forget", "Haan")
+            self.assertIsNone(self.stored())
+
+    async def test_both_menus_and_delete(self):
+        _, p = await self.c.tap("hub:jobs")
+        p = await self.select(p, "Haan", "Student", "IT & Software", "BCA", "Save")
+        self.assertIn("Government Jobs", str(p))
+        self.assertIn("Private Jobs", str(p))
+        _, p = await self.c.message("/jobprofile")
+        self.assertIn("BCA", p["text"])
+        await self.select(p, "Edit", "Haan", "Fresher", "Teaching", "BEd", "Save")
+        self.assertEqual(self.stored(), ("fresh", "teach", "bed"))
+        _, p = await self.c.tap("hub:jobprofile")
+        await self.select(p, "Delete", "Haan")
+        self.assertIsNone(self.stored())
+        _, p = await self.c.message("/govt")
+        self.assertIn("permission", p["text"])
+        p = await self.select(p, "Skip")
+        self.assertIn("browse:sr", str(p))
+
+    async def test_no_answer_reuse_or_cross_user(self):
+        _, p = await self.c.message("/jobs")
+        first = self.c.job_button(p, "Haan")
+        _, foreign = await self.c.tap(first, {**t.USER, "id": 16})
+        self.assertIn("expired", foreign["text"])
+        self.assertIsNone(self.stored(16))
+        _, step = await self.c.tap(first)
+        _, expired = await self.c.tap(first)
+        self.assertIn("expired", expired["text"])
+        _, q = await self.c.message("Private data typed accidentally")
+        self.assertIn("buttons", q["text"])
+        await self.select(
+            step, "Student", "IT & Software", "Back", "Teaching", "Cancel"
+        )
+        self.assertIsNone(self.stored())
+        _, p = await self.c.message("/jobprofile", chat=t.INBOX)
+        self.assertNotIn("reply_markup", p)
+
+    async def test_user_isolation_and_restart(self):
+        prefs.save(self.db, 22, 15, ("student", "tech", "bca"))
+        _, p = await self.c.say(16, "/jobs")
+        self.assertIn("permission", p["text"])
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.db.backup(db)
+        prefs.setup(db)
+        self.assertEqual(
+            db.execute("SELECT uid,field FROM job_preferences").fetchall(),
+            [(15, "tech")],
+        )
+
+    async def test_resume_actual_location_filter(self):
+        import resources
+
+        async def fetch(session, url, **kwargs):
+            if "meesho" in url:
+                return [
+                    {
+                        "text": "Sales Intern",
+                        "categories": {"location": city},
+                        "descriptionPlain": "Fresher",
+                        "applyUrl": "https://jobs.lever.co/meesho/" + i + "/apply",
+                    }
+                    for city, i in (("Patna", "1"), ("Delhi", "2"))
+                ]
+            raise TimeoutError
+
+        with patch.object(resources, "request", side_effect=fetch) as req:
+            _, intro = await self.c.message("/private Sales in Patna")
+            req.assert_not_awaited()
+            p = await self.select(intro, "Haan", "Student", "Sales", "BBA", "Save")
+            self.assertIn("1 match", p["text"])
+            self.assertIn("Patna", p["text"])
+            self.assertNotIn("Delhi", p["text"])
+            self.assertIn("Entry level", p["text"])
+            self.assertNotIn("BBA", str(req.await_args_list))
+            d = await self.select(p, "1")
+            self.assertIn("Apply on website", str(d))
+
+    async def test_cached_qualifications_and_stable_order(self):
+        rich = v.Job(
+            "Board",
+            "Officer",
+            detail_url="https://sarkariresult.com.cm/new-job/",
+            sections={"Qualifications": "B.Tech"},
+        )
+        ju.remember(self.db, rich)
+        rich.sections = None
+        jobs = [v.Job("A", "Other"), v.Job("B", "Other"), rich]
+        ranked, reasons = prefs.rank(self.db, jobs, ("any", "any", "tech"))
+        self.assertEqual(ranked, [rich, *jobs[:2]])
+        self.assertEqual(reasons[0], "Education")
+        self.assertIsNone(rich.sections)
+        self.assertFalse(rich.can_apply())
+        rich.cached = True
+        self.assertEqual(prefs.rank(self.db, jobs, ("any", "any", "tech"))[0], jobs)
+
+    async def test_search_notice_unchanged(self):
+        with patch.object(ju, "sync", return_value=0):
+            _, p = await self.c.tap("browse:admit")
+            self.assertNotIn("permission", p["text"])
+            self.assertIsNone(self.stored())
+
+    async def test_pagination_profile_and_refresh(self):
+        rows = [v.Job("A", "Clerk " + str(i)) for i in range(6)] + [
+            v.Job("B", "Software Engineer")
+        ]
+        prefs.save(self.db, 22, 15, ("fresh", "tech", "tech"))
+        with patch.object(v, "search", return_value=(rows, [], 1)):
+            _, p = await self.c.tap("browse:allprivate")
+            self.assertIn("1. Software Engineer", p["text"])
+            p = await self.select(p, "Next")
+            self.assertIn("6. Clerk 4", p["text"])
+            p = await self.select(p, "Refresh")
+            self.assertIn("1. Software Engineer", p["text"])
+            old = self.c.job_button(p, "Next")
+            await self.select(p, "Job profile", "Delete", "Haan")
+            _, gone = await self.c.tap(old)
+            self.assertIn("expired", gone["text"])

@@ -58,6 +58,7 @@ def jobs_menu():
             [
                 [btn("Government Jobs", "govt")],
                 [btn("Private Jobs", "private")],
+                [btn("Job profile", "jobprofile")],
                 [btn("Main menu", "home")],
             ]
         ),
@@ -72,10 +73,9 @@ def govt_menu(scope):
     rows = {
         "govt": [
             [browse("All government listings", "allgovt")],
-            [browse("SarkariExam + Sarkari Result · Jobs", "sr")],
+            [browse("SarkariExam · Latest jobs", "sr")],
             [browse("Results", "results"), browse("Admit cards", "admit")],
             [browse("Answer keys", "keys"), browse("Exam notices", "exams")],
-            [browse("SarkariExam · Imported jobs", "imports")],
             [btn("Bihar Govt", "bihar"), btn("Central Govt", "central")],
             [browse("Railways", "rrb"), browse("Banking", "ibps")],
         ],
@@ -96,7 +96,11 @@ def govt_menu(scope):
         "bihar": "Bihar Govt",
     }[scope]
     return label + "\nExam ya post bhejein, ya list chunein.", K(
-        rows[scope] + [back("jobs" if scope == "govt" else "govt")]
+        rows[scope]
+        + [
+            [btn("Job profile", "jobprofile")],
+            back("jobs" if scope == "govt" else "govt"),
+        ]
     )
 
 
@@ -106,6 +110,7 @@ def private_menu():
             [browse("All private listings", "allprivate")],
             [browse("Fresher", "fresher"), browse("Work from home", "remote")],
             [browse("Internships", "intern")],
+            [btn("Job profile", "jobprofile")],
             back("jobs"),
         ]
     )

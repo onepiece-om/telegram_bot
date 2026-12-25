@@ -428,8 +428,6 @@ def augment(db, mode, query, hits, missing, total):
         )
     extra = 0
     for j in stored(db, kind):
-        if mode == "imports" and j.employer != PUBLISHER:
-            continue
         if mode == "bihar" and j.location != "Bihar":
             continue
         if mode == "central" and not re.search(
@@ -508,7 +506,7 @@ async def ingest(update, ctx):
         if job and (not job.end or job.end >= v.today()):
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-            key = "imports" if job.kind == "job" else job.kind
+            key = "sr" if job.kind == "job" else job.kind
             from job_ui import register, display, quick_facts
 
             res = register(update, ctx, key, "", [job], [], 1)
@@ -520,7 +518,7 @@ async def ingest(update, ctx):
                     [res.button("View full details", "open", 0)],
                     [
                         InlineKeyboardButton(
-                            "View " + TYPES.get(job.kind, "imported jobs"),
+                            "View " + TYPES.get(job.kind, "latest jobs"),
                             callback_data="browse:" + key,
                         )
                     ],

@@ -95,7 +95,8 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         rows = ju.stored(self.db, "job")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].fields["Total posts"], "398")
-        _, p = await self.client.tap("browse:imports")
+        with patch.object(sr, "page", side_effect=TimeoutError):
+            _, p = await self.client.tap("browse:imports")
         self.assertIn("MPPSC", p["text"])
 
     async def test_categories_and_duplicate_urls(self):
@@ -324,3 +325,37 @@ Last Date For Fee Payment : 22 January 2027""",
         ]
         self.assertIn("🎓 Qualifications", titles)
         self.assertIn("💳 Application fees", titles)
+
+    async def test_old_imports_button_without_any_forwards(self):
+        self.assertFalse(ju.stored(self.db, "job"))
+        with patch.object(sr, "page", side_effect=[JOB, INFO]) as req:
+            _, listing = await self.client.tap("browse:imports")
+            self.assertIn("MPPSC", listing["text"])
+            self.assertIn("1 match", listing["text"])
+            _, detail = await self.client.tap(self.client.job_button(listing, "1"))
+            self.assertIn("Test qualification", detail["text"])
+            self.assertEqual(req.await_count, 2)
+            _, typed = await self.client.message("MPPSC")
+            self.assertIn("1 match", typed["text"])
+
+    async def test_single_jobs_button_and_merged_feed(self):
+        _, menu = await self.client.message("/govt")
+        keys = [
+            b["callback_data"]
+            for row in menu["reply_markup"]["inline_keyboard"]
+            for b in row
+        ]
+        self.assertEqual(keys.count("browse:sr"), 1)
+        self.assertNotIn("browse:imports", keys)
+        await self.forward()
+        with patch.object(
+            sr,
+            "page",
+            return_value=JOB
+            + '<li><a href="/rrc-wr-2027/">RRC WR Apprentice Online Form 2027</a>23 January 2027</li>',
+        ):
+            for key in ("browse:sr", "browse:imports"):
+                _, p = await self.client.tap(key)
+                self.assertIn("2 matches", p["text"])
+                self.assertIn("397", p["text"])
+                self.assertIn("RRC WR", p["text"])

@@ -11,6 +11,7 @@ import aiohttp
 from telegram import MessageEntity, InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
 
+import job_profile as prefs
 import job_updates as ju
 import resources as r
 import sarkari
@@ -19,7 +20,6 @@ import vacancies as v
 PAGE = 5
 NAMES = {
     **ju.TYPES,
-    "imports": "SarkariExam · Imported jobs",
     "sr": "SarkariExam + Sarkari Result · Latest Jobs",
     "govt": "Government",
     "central": "Central Govt",
@@ -30,7 +30,8 @@ NAMES = {
     "intern": "Internships",
 }
 PRESETS = {
-    **{k: (k, "") for k in (*ju.TYPES, "imports")},
+    **{k: (k, "") for k in ju.TYPES},
+    "imports": ("sr", ""),  # Old Telegram keyboards still send browse:imports.
     "sr": ("sr", ""),
     "allgovt": ("govt", ""),
     "bihar": ("bihar", ""),
@@ -196,6 +197,7 @@ class Results:
     total: int
     until: float
     token: str
+    reasons: tuple = ()
 
     def button(self, label, action, index=0, part=0):
         return B(label, callback_data=f"job:{self.token}:{action}:{index}:{part}")
@@ -206,6 +208,12 @@ class Results:
         page = max(0, min(page, pages - 1))
         query = display(self.query) if self.query else "All listings"
         lines = [f"{NAMES[self.mode]} · {query}"]
+        if self.reasons:
+            lines.append(
+                "★ Profile matches first · Check eligibility in the notice."
+                if any(self.reasons)
+                else "No profile matches found. Showing all results."
+            )
         combined = self.mode in v.SCOPE and v.topic(self.query)
         if combined:
             lines.append("Boards + Sarkari Result")
@@ -222,6 +230,8 @@ class Results:
                 j = self.hits[i]
                 label = f"{i + 1}. {r.short(display(j.title), 78)}"
                 tags = [j.employer, r.short(j.location, 52)]
+                if self.reasons and self.reasons[i]:
+                    tags.insert(0, "★ " + self.reasons[i])
                 if j.fields.get("Total posts"):
                     tags.append(display(j.fields["Total posts"]) + " posts")
                 if j.reference_date:
@@ -259,8 +269,6 @@ class Results:
                 nav.append(self.button("Next ›", "page", page + 1))
             if nav:
                 rows.append(nav)
-        elif self.mode == "imports":
-            lines.append("No matching channel imports. Try All government listings.")
         elif len(self.failed) == self.total:
             lines.append("Sources unavailable. Please retry later.")
         else:
@@ -291,6 +299,8 @@ class Results:
         )
         if self.mode in v.SCOPE and not combined:
             rows.append([self.button("Search Sarkari Result", "sr")])
+        if self.mode not in ju.TYPES:
+            rows.append([r.btn("Job profile", "jobprofile")])
         rows.append(r.back("jobs"))
         return "\n".join(lines), K(rows)
 
@@ -538,6 +548,8 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
     if update.effective_chat.type != "private":
         await update.effective_message.reply_text("Open Jobs in a private chat.")
         return
+    if mode == "imports":
+        mode = "sr"
     query = " ".join(query.split())[:120]
     prefix = re.match(
         r"^(?:sr|sarkari\s*(?:exam|result))(?:\s+|$)", query, re.IGNORECASE
@@ -545,6 +557,9 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
     if mode in ("jobs", "govt", "sr") and prefix:
         mode, query = "sr", query[prefix.end() :]
     mode, query = ju.choose(mode, query)
+    if mode not in ju.TYPES and prefs.eligible(update, ctx):
+        await prefs.begin(update, ctx, edit, msg=msg, pending=(mode, query))
+        return
     input_mode = mode
     if mode == "jobs":
         mode = auto_mode(query)
@@ -553,7 +568,7 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
     else:
         await edit(msg, "Finding jobs…")
     cache = ctx.bot_data.setdefault("feed_cache", {})
-    if refresh and mode not in (*ju.TYPES, "imports"):
+    if refresh and mode not in ju.TYPES:
         for key in v.filters(mode, query)[0]:
             # Collapse refresh bursts across users.
             entry = cache.get(("vacancy", key))
@@ -561,20 +576,21 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
                 cache.pop(("vacancy", key), None)
     db = ctx.bot_data.get("db")
     session = ctx.bot_data["session"]
-    if mode in ju.TYPES or mode == "imports":
-        missing = []
-        if mode != "imports":
-            if time.monotonic() - cache.get("sync_time", -1e9) > (
-                60 if refresh else ju.INTERVAL
-            ):
-                await ju.sync(session, db, cache)
-            if cache.get("sync_failed"):
-                missing = [sarkari.NAME]
+    if mode in ju.TYPES:
+        if time.monotonic() - cache.get("sync_time", -1e9) > (
+            60 if refresh else ju.INTERVAL
+        ):
+            await ju.sync(session, db, cache)
+        missing = [sarkari.NAME] if cache.get("sync_failed") else []
         hits, total = [], 1
     else:
         hits, missing, total = await v.search(session, cache, mode, query, r.request)
     hits, missing, total = ju.augment(db, mode, query, hits, missing, total)
+    reasons = ()
+    if mode not in ju.TYPES and prefs.valid(update):
+        hits, reasons = prefs.rank(db, hits, prefs.get(update, ctx))
     res = register(update, ctx, mode, query, hits, missing, total)
+    res.reasons = reasons
     ctx.user_data["flow"] = {"mode": input_mode}
     await edit(msg, *res.listing(0))
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from telegram import MessageOriginChannel
 from telegram.error import TelegramError
 
-from sources import item, matches_type, normalize
+from sources import item, matches_type, normalize, movie_ok, runtime_seconds
 
 
 def ids(key):
@@ -38,6 +38,11 @@ EXT = (
 )
 
 
+def media_duration(media):
+    # Indexed videos already store total minutes and seconds, including older posts.
+    return runtime_seconds((media or "").partition(" · ")[2])
+
+
 def database():
     path = Path(os.environ.get("DB_PATH", "data/videos.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,6 +51,13 @@ def database():
         channel INTEGER, post INTEGER, title TEXT, keywords TEXT, media TEXT,
         PRIMARY KEY(channel,post))""")
     db.create_function("category", 2, matches_type)
+    db.create_function(
+        "feature_length",
+        2,
+        lambda title, media: movie_ok(
+            {"title": title, "seconds": media_duration(media)}
+        ),
+    )
     return db
 
 
@@ -79,11 +91,7 @@ def index(db, msg, channel, post):
     fmt = (
         "Video note"
         if msg.video_note
-        else "Animation"
-        if msg.animation
-        else "File"
-        if msg.document
-        else "Video"
+        else "Animation" if msg.animation else "File" if msg.document else "Video"
     )
     if duration:
         fmt += f" · {duration // 60}:{duration % 60:02}"
@@ -128,6 +136,8 @@ async def search(db, bot, user, key, term):
         if not chat:
             continue
         where = " AND instr(keywords,?)>0" * len(words)
+        if key == "movies":
+            where += " AND feature_length(title,media)"
         rows = db.execute(
             "SELECT post,title,media FROM videos WHERE channel=? AND category(keywords,?)"
             + where
@@ -143,6 +153,7 @@ async def search(db, bot, user, key, term):
                     channel=cid,
                     post=post,
                     info=media,
+                    seconds=media_duration(media) if key == "movies" else None,
                 )
             )
     return found

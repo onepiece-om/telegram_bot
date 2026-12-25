@@ -35,11 +35,13 @@ import channel
 import display
 import hub
 import job_ui
+import job_profile as prefs
 import job_updates
 import link_payments
 import random_chat
 import sources as src
 import support
+import visitors
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -93,7 +95,10 @@ def menu(page=0):
     if page == 0:
         return Markup(
             [
-                [button("Movies", "cat:movies"), button("TV & series", "cat:shows")],
+                [
+                    button(src.TYPES["movies"][0], "cat:movies"),
+                    button("TV & series", "cat:shows"),
+                ],
                 [
                     button("My channels", "cat:channel"),
                     button("Popular", "cat:popular"),
@@ -139,6 +144,8 @@ def label(d):
     text = d["title"]
     if d.get("source") == "Channel":
         text += " · " + d["info"]
+    if d.get("seconds"):
+        text += " · " + src.movie_time(d["seconds"])
     if d.get("year"):
         text += f" ({d['year']})"
     return text
@@ -156,6 +163,9 @@ def page_view(token, scope, page):
     buttons = []
     for idx, name, children, _ in batch:
         action = "folder" if children else "open"
+        d = state["items"][idx]
+        if not children and d.get("seconds"):
+            name = src.movie_time(d["seconds"]) + " · " + name
         name = name if len(name) <= 40 else name[:38].rstrip() + "…"
         buttons.append(
             [
@@ -165,7 +175,9 @@ def page_view(token, scope, page):
                 )
             ]
         )
-    if not batch:
+    if not batch and state.get("movies"):
+        text += "\nNo movies with a confirmed runtime of at least 90 minutes. Try another title."
+    elif not batch:
         text += "\nNo matches. Try a shorter title or another category."
     if state.get("failed") and scope != "channel":
         text += "\nUnavailable: " + ", ".join(state["failed"])
@@ -188,6 +200,8 @@ def page_view(token, scope, page):
                 ]
             ]
         )
+    if state.get("movies"):
+        buttons.append([button("All video lengths", "hub:videos")])
     if state.get("back"):
         buttons.append([button("‹ Back", state["back"])])
     if state.get("random"):
@@ -217,9 +231,11 @@ async def run_search(update, ctx, mode, term="", msg=None):
     if mode == "channel" and (not is_private or not channel.CHANNELS):
         await edit(
             msg,
-            "Open a private chat with the bot for channel results."
-            if not is_private
-            else "No channels connected. The owner can set CHANNEL_IDS.",
+            (
+                "Open a private chat with the bot for channel results."
+                if not is_private
+                else "No channels connected. The owner can set CHANNEL_IDS."
+            ),
             menu(),
         )
         return
@@ -251,6 +267,9 @@ async def run_search(update, ctx, mode, term="", msg=None):
 
     local_items, (web_items, failures) = await asyncio.gather(local(), web())
     items = local_items + web_items
+    if key == "movies":
+        hub.state_for(update, ctx)["category"] = "movies"
+        items = [d for d in items if src.movie_ok(d)]
     if mode == "random" and items:
         items = [random.choice(items)]
     token = save(
@@ -262,6 +281,7 @@ async def run_search(update, ctx, mode, term="", msg=None):
         failed=failures,
         switch=use_channel and use_online and mode != "random",
         random=mode == "random",
+        movies=key == "movies",
     )
     await edit(msg, *page_view(token, "both", 0))
 
@@ -273,6 +293,9 @@ async def command(update, ctx):
     name = ALIASES.get(name, name)
     state = hub.state_for(update, ctx)
     term = " ".join(update.message.text.split()[1:])
+    if name == "jobprofile":
+        await prefs.begin(update, ctx, edit)
+        return
     if name == "support":
         await update.message.reply_text("Open /support in a private chat with the bot.")
         return
@@ -302,6 +325,13 @@ async def command(update, ctx):
                 await update.message.reply_text(MENU, reply_markup=menu())
             return
         page = "home" if name in ("start", "menu", "stop") else name
+        if (
+            not term
+            and page in ("jobs", "govt", "private")
+            and prefs.eligible(update, ctx)
+        ):
+            await prefs.begin(update, ctx, edit, pending=(page, None))
+            return
         text, kb = hub.screen(state, page)
         if term and name in ("study", "jobs", "govt", "private"):
             await hub_search(update, ctx, name, term)
@@ -317,6 +347,8 @@ async def command(update, ctx):
             "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
             "The bot processes Telegram IDs and messages. No end-to-end secrecy. Chat profiles and matches are temporary. IDs, age group (under 10, each age from 10 to 17, or adult), timestamp and conflicting age flags can persist to prevent switching. Reports, blocks and bans retain account IDs. Telegram may retain messages. "
             "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services.\n\n"
+            "Jobs · With your permission we store work status, field and education choices with your Telegram ID to reorder vacancies. These choices stay on the bot server until you update or delete them. Skip only records your opt-out. Use /jobprofile to manage preferences.\n\n"
+            "The first private interaction recorded after visitor alerts are enabled sends an anonymous notification to the operator. A coded identifier is kept to avoid repeat alerts. Alerts omit names, Telegram IDs and message content.\n\n"
             "For help or a manual data deletion request, use /support in private. The operator receives your message, Telegram ID, topic and time in a private group with the bot. You can choose to include your Telegram first name. For known under-18 accounts it stays hidden. Ticket status, routing IDs and timestamps expire after 7 days per message and are removed at startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
         )
     elif name == "about":
@@ -348,11 +380,32 @@ async def on_text(update, ctx):
     mode = state.get("mode", "home")
     # Telegram can mark a pasted command as PRE/CODE instead of BOT_COMMAND.
     head = update.message.text.split()[0].lower()
-    if head in ("/jobs", "/govt", "/private", "/find", "/videos", "/job", "/sarkari"):
+    if head in (
+        "/jobs",
+        "/govt",
+        "/private",
+        "/find",
+        "/videos",
+        "/jobprofile",
+        "/job",
+        "/sarkari",
+        "/movie",
+        "/movies",
+        "/all",
+    ):
         await command(update, ctx)
         return
+    if mode == "jobprefs":
+        if state.get("until", 0) < time.monotonic():
+            state.clear()
+            await update.message.reply_text("Setup expired. Open /jobs again.")
+        else:
+            await update.message.reply_text(
+                "Upar diye buttons se chunein, ya /menu se bahar aayein."
+            )
+        return
     if mode == "videos":
-        await run_search(update, ctx, "all", update.message.text)
+        await run_search(update, ctx, state.get("category", "all"), update.message.text)
         return
     if mode == "home":
         text, kb = hub.screen(state, mode)
@@ -479,7 +532,9 @@ async def detail(update, ctx, d, token, index, scope, page):
         rows.append([button("Poster", f"poster:{token}:{index}")])
     if d["source"] == "Archive":
         try:
-            for name, url in await src.archive_links(session, d["ref"]):
+            for name, url in await src.archive_links(
+                session, d["ref"], movies=bool(d.get("seconds"))
+            ):
                 rows.append([B("Download " + name, url=url)])
         except (aiohttp.ClientError, ValueError, TimeoutError):
             text += "\nFile details unavailable."
@@ -522,6 +577,15 @@ async def on_callback(update, ctx):
     parts = q.data.split(":")
     action = parts[0]
     flow = hub.state_for(update, ctx)
+    if action == "pref":
+        resume = await prefs.handle(update, ctx, parts, edit)
+        if resume:
+            dest, query = resume
+            if query is None:
+                await edit(q.message, *hub.screen(flow, dest))
+            else:
+                await job_ui.run(update, ctx, dest, query, edit, msg=q.message)
+        return
     if action in ("job", "browse"):
         await job_ui.callback(update, ctx, parts, edit)
         return
@@ -529,9 +593,7 @@ async def on_callback(update, ctx):
         page = (
             parts[1]
             if action == "hub" and len(parts) == 2
-            else "help"
-            if action == "help"
-            else "home"
+            else "help" if action == "help" else "home"
         )
         if update.effective_chat.type != "private" and page not in (
             "home",
@@ -541,6 +603,18 @@ async def on_callback(update, ctx):
             await q.answer("Open a private chat to use this section.", show_alert=True)
             return
         await q.answer()
+        if page == "jobprofile" or (
+            page in ("jobs", "govt", "private", "central", "bihar")
+            and prefs.eligible(update, ctx)
+        ):
+            await prefs.begin(
+                update,
+                ctx,
+                edit,
+                msg=q.message,
+                pending=None if page == "jobprofile" else (page, None),
+            )
+            return
         if page == "videos":
             flow.clear()
             flow["mode"] = "videos"
@@ -658,6 +732,7 @@ COMMANDS = {
     "videos": "Videos, movies and series",
     "study": "Study resources",
     "jobs": "Choose Government or Private",
+    "jobprofile": "Update or delete job preferences",
     "govt": "Government notices",
     "private": "Private jobs by role and city",
     "chat": "Random chat · 10–17 text only, 18+ adult mode",
@@ -685,7 +760,11 @@ COMMANDS = {
 async def start(app):
     app.bot_data["db"] = channel.database()
     support.configure(app)
+    visitors.setup(app)
+    if app.bot_data.get("support_owner"):
+        app.bot_data["visitor_task"] = asyncio.create_task(visitors.worker(app))
     job_updates.setup(app.bot_data["db"])
+    prefs.setup(app.bot_data["db"])
     app.bot_data["feed_cache"] = {}
     room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
     room.task = asyncio.create_task(room.housekeeping())
@@ -716,6 +795,9 @@ async def start(app):
 
 
 async def stop(app):
+    if visitor_task := app.bot_data.get("visitor_task"):
+        visitor_task.cancel()
+        await asyncio.gather(visitor_task, return_exceptions=True)
     if refresh := app.bot_data.get("refresh_job"):
         refresh.cancel()
         await asyncio.gather(refresh, return_exceptions=True)
@@ -768,6 +850,16 @@ def build(token, request=None):
     app.bot_data["enable_refresh"] = request is None
     app.add_handler(
         MessageHandler(
+            filters.UpdateType.MESSAGE
+            & filters.ChatType.PRIVATE
+            & ~filters.StatusUpdate.ALL,
+            visitors.observe,
+        ),
+        group=-3,
+    )
+    app.add_handler(CallbackQueryHandler(visitors.observe), group=-3)
+    app.add_handler(
+        MessageHandler(
             filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, support.handle
         ),
         group=-2,
@@ -788,6 +880,13 @@ def build(token, request=None):
     )
     app.add_handler(CallbackQueryHandler(random_chat.guard), group=-1)
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POSTS, receive_post))
+    app.add_handler(
+        CommandHandler(
+            "testvisit",
+            visitors.preview,
+            filters=filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE,
+        )
+    )
     app.add_handler(
         CommandHandler(
             [*COMMANDS, *ALIASES, "remove"], command, filters=filters.UpdateType.MESSAGE
