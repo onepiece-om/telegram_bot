@@ -10,6 +10,7 @@ from telegram import LabeledPrice
 from telegram.error import TelegramError
 
 import channel
+import chat_safety as safety
 
 PRICE = 1
 PREFIX = "link1_"
@@ -20,7 +21,7 @@ DOMAIN = re.compile(
 )
 CONTACT_SITES = ("t.me", "telegram.me", "telegram.dog", "wa.me", "whatsapp.com")
 TERMS = (
-    "Random Chat links · 1 Telegram Star per link. Send a single web address. "
+    "Adult matches only · 1 Telegram Star per link. Send a single web address. "
     "Payment sends it once to your current partner. Each invoice expires in 5 minutes or when the chat ends. "
     "The latest invoice replaces an unpaid one. No contact details or unsafe links. "
     "If delivery fails, the bot requests a refund. Use /paysupport for help."
@@ -85,6 +86,9 @@ class LinkPayments:
           state TEXT NOT NULL, support INTEGER DEFAULT 0, created TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
     async def offer(self, p, url):
+        if not self.room.adult_pair(p):
+            await self.room.say(p.uid, safety.LOCKED)
+            return
         if p.offer and p.offer.checkout and p.offer.expires > time.monotonic():
             await self.room.say(
                 p.uid, "Payment pending. Please wait or use /paysupport."
@@ -123,6 +127,7 @@ class LinkPayments:
         peer = self.room.users.get(order.peer)
         if (
             not peer
+            or not self.room.adult_pair(p)
             or p.phase != "active"
             or peer.phase != "active"
             or p.peer != peer.uid

@@ -380,59 +380,215 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         await self.tap("menu")
         self.assertEqual((await self.message("another"))[1]["text"], hub.HOME)
 
+    @staticmethod
+    def job_button(p, label):
+        return next(
+            b["callback_data"]
+            for row in p["reply_markup"]["inline_keyboard"]
+            for b in row
+            if label in b["text"]
+        )
+
     async def test_split_jobs(self):
+        import resources
+
         _, p = await self.tap("hub:jobs")
         self.assertIn("Government Jobs", str(p["reply_markup"]))
         self.assertIn("Private Jobs", str(p["reply_markup"]))
-        _, p = await self.message("Accountant")
-        self.assertIn("Kis type", p["text"])
+        for key in ["govt", "bihar", "central", "private"]:
+            _, p = await self.tap("hub:" + key)
+            self.assertNotIn("url", str(p["reply_markup"]))
+        await self.tap("hub:jobs")
+        with patch.object(resources, "request", return_value={"jobs": []}) as req:
+            _, p = await self.message("Accountant")
+            self.assertIn("Private", p["text"])
+            self.assertTrue(all("gov.in" not in c.args[1] for c in req.await_args_list))
         self.assertFalse(bot.sessions)
 
     async def test_govt(self):
         import resources
+        import vacancies
 
-        doc = '<a href="/abc.pdf">Recruitment notice Assistant Engineer</a><a href="https://example.com/fake.pdf">Recruitment notice Assistant</a>'
+        doc = '<a href="/abc.pdf">Notice of Combined Graduate Level Examination 2099</a><a href="https://example.com/fake.pdf">Recruitment notice Assistant</a><a href="/result.pdf">Combined Graduate Level Examination result</a>'
         with patch.object(resources, "request", return_value=doc) as req:
-            await self.tap("hub:govt")
-            await self.tap("hub:bihar")
-            _, p = await self.message("Assistant")
-            self.assertEqual(req.await_count, 3)
-            for call in req.await_args_list:
-                self.assertIn("bihar.gov.in", call.args[1])
-            self.assertIn("abc.pdf", str(p))
-            self.assertNotIn("fake.pdf", str(p))
-            self.assertNotIn("Indeed", str(p))
-            self.assertNotIn("linkedin", str(p))
-            await self.message("/govt SSC CGL")
-            self.assertEqual(req.await_count, 3)
+            await self.tap("hub:videos")
+            _, p = await self.send(
+                message={
+                    **BASE,
+                    "from": USER,
+                    "chat": CHAT,
+                    "text": "/govt SSC CGL",
+                    "entities": [
+                        {"type": "pre", "language": "bash", "offset": 0, "length": 13}
+                    ],
+                }
+            )
+            self.assertFalse(bot.sessions)
+            self.assertEqual(req.await_count, 1)
+            self.assertIn("sscer.org", req.await_args.args[1])
+            self.assertIn("1 match ·", p["text"])
+            self.assertNotIn("https", str(p))
+            self.assertIn("Notice only", p["text"])
+            with patch.object(
+                vacancies,
+                "read_pdf",
+                return_value="Vacancies: 1234. Age limit: 18 to 30 years. Application fee: Rs. 100. https://unknown.com",
+            ) as pdf:
+                _, detail = await self.tap(self.job_button(p, "1"))
+                self.assertIn("1234", detail["text"])
+                self.assertIn("Pay · Not listed", detail["text"])
+                self.assertNotIn("Experience", detail["text"])
+                self.assertNotIn("unknown.com", str(detail))
+                self.assertNotIn("url", str(detail["reply_markup"]))
+                self.assertEqual(
+                    pdf.await_args.args[1], "https://www.sscer.org/abc.pdf"
+                )
+            await self.message("/jobs SSC CGL")
+            self.assertEqual(req.await_count, 1)
+
+    async def test_govt_openings(self):
+        import resources
+
+        doc = """<table><tr><th>Post</th><th>Vacancies</th><th>Last date</th><th>Apply Online</th></tr>
+        <tr><td>Assistant Engineer</td><td>45</td><td>31/12/2099</td><td><a href="https://onlinebpsc.bihar.gov.in/apply">Click</a></td></tr>
+        <tr><td>Assistant Engineer Old</td><td>35</td><td>31/12/2000</td><td><a href="/old">Apply</a></td></tr>
+        <tr><td>Assistant Engineer</td><td>45</td><td>31/12/2099</td><td><a href="/apply">Apply</a></td></tr>
+        <tr><td>Assistant Engineer Test</td><td>65</td><td>31/12/2099</td><td><a href="https://bpsc.bihar.gov.in.evil.example/apply">Apply</a></td></tr></table>"""
+        with patch.object(resources, "request", return_value=doc) as req:
+            _, p = await self.tap("browse:bpsc")
+            self.assertEqual(req.await_count, 1)
+            self.assertNotIn("https", str(p))
+            self.assertIn("1 match ·", p["text"])
+            self.assertNotIn("Old", p["text"])
+            item = self.job_button(p, "1")
+            _, other = await self.tap(item, {**USER, "id": 32})
+            self.assertIn("expired", other["text"])
+            _, detail = await self.tap(item)
+            self.assertIn("Vacancies · 45", detail["text"])
+            self.assertIn("31 Dec 2099", detail["text"])
+            self.assertEqual(
+                [
+                    b["url"]
+                    for row in detail["reply_markup"]["inline_keyboard"]
+                    for b in row
+                    if "url" in b
+                ],
+                ["https://onlinebpsc.bihar.gov.in/apply"],
+            )
+            _, p = await self.tap(self.job_button(detail, "Results"))
+            self.app.bot_data["feed_cache"].clear()
+            await self.tap(self.job_button(p, "Refresh"))
+            self.assertEqual(req.await_count, 2)
+            next(iter(self.app.bot_data["job_results"].values())).until = 0
+            _, expired = await self.tap(item)
+            self.assertIn("expired", expired["text"])
 
     async def test_private_city(self):
         import resources
 
-        jobs = {
-            "jobs": [
-                {
-                    "absolute_url": "https://example.com/local",
-                    "title": "Accountant",
-                    "location": {"name": "Patna"},
-                },
-                {
-                    "absolute_url": "https://example.com/elsewhere",
-                    "title": "Accountant",
-                    "location": {"name": "Delhi"},
-                },
-            ]
-        }
-        with patch.object(resources, "request", return_value=jobs) as req:
+        async def feed(session, url, **kw):
+            if "lever.co" in url:
+                return []
+            if "groww" not in url:
+                return {"jobs": []}
+            return {
+                "jobs": [
+                    {
+                        "title": "Accountant " + str(i),
+                        "absolute_url": "https://job-boards.greenhouse.io/groww/jobs/"
+                        + str(i),
+                        "location": {"name": "Patna" if i < 7 else "Delhi"},
+                        "content": "&lt;p&gt;Pay INR 40,000 per month. B.Com. 2 years of experience. www.example.com&lt;/p&gt;"
+                        + " Work with the team." * 130,
+                    }
+                    for i in range(9)
+                ]
+            }
+
+        with patch.object(resources, "request", side_effect=feed) as req:
             await self.tap("hub:private")
             _, p = await self.message("Accountant in Patna")
-            self.assertIn("https://example.com/local", str(p))
-            self.assertNotIn("elsewhere", str(p))
-            self.assertIn("location=Patna", str(p))
-            self.assertNotIn("BPSC", str(p))
-            self.assertTrue(
-                all("greenhouse.io" in c.args[1] for c in req.await_args_list)
+            self.assertNotIn("Delhi", str(p))
+            self.assertIn("7 matches · Page 1/2", p["text"])
+            self.assertNotIn("url", str(p["reply_markup"]))
+            _, p = await self.tap(self.job_button(p, "Next"))
+            self.assertIn("Page 2/2", p["text"])
+            _, d = await self.tap(self.job_button(p, "6"))
+            self.assertIn("INR 40,000", d["text"])
+            self.assertIn("BCom", d["text"])
+            self.assertIn("2 years", d["text"])
+            self.assertNotIn("example.com", str(d))
+            self.assertIn("Apply on website", str(d))
+            _, d = await self.tap(self.job_button(d, "Read more"))
+            self.assertIn("Details 2/", d["text"])
+            _, p = await self.tap(self.job_button(d, "Results"))
+            self.assertIn("Page 2/2", p["text"])
+            self.assertEqual(req.await_count, 6)
+            _, p = await self.message("/private BCom in Patna")
+            self.assertIn("7 matches", p["text"])
+            _, p = await self.message("/private B.Tech in Patna")
+            self.assertIn("No match", p["text"])
+
+    async def test_lever_tags(self):
+        import resources
+
+        async def feed(session, url, **kw):
+            if "meesho" in url:
+                return [
+                    {
+                        "text": "Sales Intern",
+                        "workplaceType": "remote",
+                        "categories": {"location": "Patna"},
+                        "descriptionPlain": "Freshers welcome",
+                        "applyUrl": "https://jobs.lever.co/meesho/1/apply",
+                    },
+                    {
+                        "text": "Sales Manager",
+                        "workplaceType": "onsite",
+                        "categories": {"location": "Delhi"},
+                        "applyUrl": "https://jobs.lever.co/meesho/2/apply",
+                    },
+                ]
+            raise TimeoutError
+
+        with patch.object(resources, "request", side_effect=feed):
+            for cmd in [
+                "/private Sales in Patna",
+                "/private sales WFH",
+                "/private internships",
+                "/jobs fresher",
+            ]:
+                _, p = await self.message(cmd)
+                self.assertIn("Sales Intern", p["text"])
+                self.assertIn("Unavailable", p["text"])
+                self.assertNotIn("Manager", p["text"])
+                self.assertNotIn("https", str(p))
+            _, p = await self.tap("browse:allprivate")
+            self.assertIn("2 matches", p["text"])
+            _, p = await self.tap(self.job_button(p, "1"))
+            self.assertIn(
+                "https://jobs.lever.co/meesho/1/apply", str(p["reply_markup"])
             )
+
+    async def test_registration_window(self):
+        from unittest.mock import MagicMock
+
+        import vacancies as v
+
+        doc = '<a href="https://ibpsreg.ibps.in/example/">Recruitment of Trainee Registration From 02-Jan-20</a>'
+        job = v.government_rows("IBPS", doc)[0]
+
+        async def chunks(size):
+            yield b"<table><tr><td>Closure of registration of application</td><td>09/01/2022 05:00 PM</td></tr></table>"
+
+        session = MagicMock()
+        response = session.get.return_value.__aenter__.return_value
+        response.status = 200
+        response.content.iter_chunked = chunks
+        await v.registration_dates(session, job)
+        self.assertEqual(job.closes_at.hour, 17)
+        self.assertFalse(job.can_apply())
+        self.assertFalse(v.matches(job, [], "", set()))
 
     async def test_study_mode(self):
         import resources
@@ -456,12 +612,75 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(resources, "request", side_effect=TimeoutError):
             for cmd, expected in [
-                ("/govt teacher", "Search official sites"),
-                ("/private Manager", "Indeed"),
+                ("/govt teacher", "Sources unavailable"),
+                ("/private Manager", "Sources unavailable"),
                 ("/study gravity", "Notes · PDF"),
             ]:
                 _, p = await self.message(cmd)
-                self.assertIn(expected, str(p["reply_markup"]))
+                self.assertIn(expected, str(p))
+
+    async def test_support_disabled(self):
+        self.app.bot_data["support_owner"] = 0
+        _, p = await self.say(16, "/support hello")
+        self.assertIn("unavailable", p["text"])
+        self.assertEqual(p["chat_id"], 16)
+
+    async def test_support_private_reply(self):
+        self.app.bot_data["support_owner"] = 15
+        _, p = await self.say(16, "/support")
+        self.assertIn("force_reply", str(p["reply_markup"]))
+        parent = {**BASE, "chat": {**CHAT, "id": 16}, "from": SELF, "text": p["text"]}
+        _, p = await self.say(16, "Please delete my data", reply_to_message=parent)
+        self.assertIn("Request sent", p["text"])
+        sent = self.net.calls[-2][1]
+        self.assertEqual(sent["chat_id"], 15)
+        self.assertIn("Please delete my data", sent["text"])
+        db = self.app.bot_data["db"]
+        mid = db.execute(
+            "SELECT mid FROM support_routes WHERE requester=16"
+        ).fetchone()[0]
+        self.assertNotIn(
+            "Please delete", str(db.execute("SELECT * FROM support_routes").fetchall())
+        )
+        ticket = {
+            **BASE,
+            "message_id": mid,
+            "chat": CHAT,
+            "from": SELF,
+            "text": sent["text"],
+        }
+        _, p = await self.say(17, "fake", reply_to_message=ticket)
+        self.assertIn("Only the assigned", p["text"])
+        _, p = await self.say(15, "Request received", reply_to_message=ticket)
+        self.assertIn("Reply sent", p["text"])
+        result = self.net.calls[-2][1]
+        self.assertEqual(result["chat_id"], 16)
+        self.assertIn("Request received", result["text"])
+        self.assertNotIn("15", result["text"])
+        db.execute("UPDATE support_routes SET created=0")
+        _, p = await self.say(15, "retry", reply_to_message=ticket)
+        self.assertIn("expired", p["text"])
+
+    async def test_support_chat_isolation(self):
+        self.app.bot_data["support_owner"] = 15
+        await self.say(16, "/chat")
+        _, p = await self.say(16, "/support secret")
+        self.assertIn("/exit", p["text"])
+        self.assertNotIn("secret", p["text"])
+        self.assertEqual(p["chat_id"], 16)
+        self.assertFalse(bot.sessions)
+
+    async def test_support_limit_and_menu(self):
+        self.app.bot_data["support_owner"] = 15
+        _, p = await self.say(15, "/support")
+        self.assertIn("inbox connected", p["text"])
+        for _ in range(3):
+            _, p = await self.say(16, "/support test")
+            self.assertIn("Request sent", p["text"])
+        _, p = await self.say(16, "/support test")
+        self.assertIn("wait 5", p["text"])
+        _, p = await self.say(16, "/privacy")
+        self.assertIn("/support", p["text"])
 
     async def test_user_isolation(self):
         import hub
@@ -517,8 +736,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def register(self, uid, gender="male", location="Patna, Bihar, India"):
         await self.say(uid, "/chat")
-        await self.say(uid, "Aman" if uid == 16 else "Sky")
         await self.say(uid, "24")
+        await self.say(uid, "Aman" if uid == 16 else "Sky")
         await self.press(uid, gender)
         await self.say(uid, location)
         self.assertEqual(self.room.users[uid].phase, "confirm")
@@ -601,24 +820,383 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(p["text"], r"· \d+:\d+")
         self.assertEqual((await self.say(17, "old match message"))[1]["chat_id"], 17)
 
-    async def test_only_adults(self):
+    async def youth(self, uid, age, button=False, gender="skip", city=""):
+        await self.say(uid, "/chat")
+        if button:
+            await self.press(uid, "age" + str(age))
+        else:
+            await self.say(uid, str(age))
+        self.assertEqual(self.room.users[uid].phase, "gender")
+        await self.press(uid, gender)
+        self.assertEqual(self.room.users[uid].phase, "city")
+        if city:
+            await self.say(uid, city)
+        else:
+            await self.press(uid, "hidecity")
+        self.assertEqual(self.room.users[uid].phase, "confirm")
+        await self.press(uid, "join")
+
+    async def test_youth_cross_age_profile(self):
+        await self.youth(61, 10, gender="female", city="पटना")
+        await self.register(80)
+        self.assertEqual(self.room.users[80].phase, "wait")
+        await self.youth(62, 17, gender="male", city="Dubai")
+        self.assertEqual(self.room.users[61].peer, 62)
+        self.assertEqual(self.room.users[62].peer, 61)
+        self.assertEqual(self.room.users[80].phase, "wait")
+        cards = {
+            p["chat_id"]: p
+            for m, p in self.net.calls
+            if m == "sendMessage" and "Connected with" in p["text"]
+        }
+        self.assertEqual(set(cards), {61, 62})
+        for uid, info in ((61, "Male · Dubai"), (62, "Female · Patna")):
+            self.assertIn(info, cards[uid]["text"])
+            self.assertNotIn("Media", str(cards[uid]["reply_markup"]))
+            self.assertIn("10–17", cards[uid]["text"])
+        _, p = await self.say(62, "Kaise ho?")
+        self.assertEqual(p["chat_id"], 61)
+        self.assertEqual(p["text"], "Kaise ho?")
+        _, p = await self.say(61, "https://example.com")
+        self.assertEqual(p["chat_id"], 61)
+        self.assertFalse(self.room.users[61].offer)
+
+    async def test_youth_profile_edit_and_skip(self):
+        await self.say(61, "/chat")
+        await self.press(61, "age12")
+        await self.press(61, "female")
+        _, preview = await self.say(61, "Patna")
+        self.assertIn("Female · Patna", preview["text"])
+        sid = self.room.users[61].sid
+        await self.press(61, "edit")
+        await self.press(61, "join", sid)
+        self.assertEqual(self.room.users[61].phase, "gender")
+        await self.press(61, "skip")
+        _, p = await self.press(61, "hidecity")
+        self.assertIn("City and gender hidden", p["text"])
+        await self.press(61, "join")
+        await self.youth(62, 16, gender="other")
+        cards = {
+            p["chat_id"]: p["text"]
+            for m, p in self.net.calls
+            if m == "sendMessage" and "Connected with" in p["text"]
+        }
+        self.assertNotIn("Female", cards[62])
+        self.assertNotIn("Patna", cards[62])
+        self.assertIn("Non-binary", cards[61])
+        self.assertIn("City and gender hidden", cards[62])
+
+    async def test_youth_city_validation(self):
+        await self.say(61, "/chat")
+        await self.say(61, "15")
+        await self.press(61, "skip")
+        for raw in (
+            "my school",
+            "https://example.com",
+            "Patna 800001",
+            "Patna, Bihar",
+            "@FindBuddy",
+            "Gandhi Road",
+            "DM me",
+            "t.me",
+            "Aman phone",
+            "Drop pin",
+        ):
+            await self.say(61, raw)
+            self.assertEqual(self.room.users[61].phase, "city")
+        await self.say(61, location={"latitude": 25.5, "longitude": 85.1})
+        await self.say(
+            61,
+            "Patna",
+            entities=[
+                {
+                    "type": "text_link",
+                    "url": "https://example.com",
+                    "offset": 0,
+                    "length": 5,
+                }
+            ],
+        )
+        self.assertEqual(self.room.users[61].phase, "city")
+        _, p = await self.say(61, "sao paulo")
+        self.assertIn("São Paulo", p["text"])
+        self.assertNotIn("Not shared", p["text"])
+        self.assertEqual(self.room.users[61].phase, "confirm")
+
+    def test_age_pools_all_pairs(self):
+        import chat_safety as safety
+        from random_chat import Entry
+
+        for a in range(9, 20):
+            for b in range(9, 20):
+                self.assertEqual(
+                    safety.compatible(Entry(1, age=a), Entry(2, age=b)),
+                    (10 <= a < 18 and 10 <= b < 18) or (a >= 18 and b >= 18),
+                )
+
+    async def test_age_minimum(self):
         await self.say(16, "/chat")
-        await self.say(16, "Aman")
-        await self.say(16, "16")
+        await self.say(16, "9")
         self.assertNotIn(16, self.room.users)
         self.assertTrue(self.room.banned(16))
         await self.say(16, "/chat")
         self.assertNotIn(16, self.room.users)
         self.assertIn("Government Jobs", str((await self.say(16, "/jobs"))[1]))
 
+    async def test_age_matching_and_adult_boundary(self):
+        await self.youth(61, 10, True)
+        await self.youth(62, 17)
+        await self.register(63)
+        await self.say(64, "/chat")
+        await self.say(64, "18")
+        await self.say(64, "Aman")
+        await self.press(64, "male")
+        await self.say(64, "Patna")
+        await self.press(64, "join")
+        self.assertEqual(self.room.users[63].peer, 64)
+        self.assertTrue(self.room.adult_pair(self.room.users[64]))
+        await self.youth(65, 10)
+        await self.youth(66, 17, True)
+        self.assertEqual(self.room.users[61].peer, 62)
+        self.assertEqual(self.room.users[65].peer, 66)
+        self.assertFalse(self.room.adult_pair(self.room.users[61]))
+
+    async def test_age_change_restart(self):
+        import random_chat
+
+        await self.youth(61, 15)
+        await self.say(61, "/exit")
+        second = random_chat.Room(self.room.bot, self.room.db)
+        await second.begin(61)
+        await second.setup(second.users[61], "18")
+        self.assertNotIn(61, second.users)
+        await self.register(15)
+        await self.say(15, "/exit")
+        await self.say(15, "/chat")
+        await self.say(15, "15")
+        self.assertNotIn(15, self.room.users)
+
+    async def test_under18_media_and_links(self):
+        await self.youth(61, 10)
+        await self.youth(62, 17)
+        for p in self.room.users.values():
+            p.started -= 1800
+            p.allow = True
+        photo = [
+            {"file_id": "big", "file_unique_id": "foo", "width": 123, "height": 123}
+        ]
+        for uid in (61, 62):
+            p = self.room.users[uid]
+            n = len(self.net.calls)
+            await self.say(uid, photo=photo)
+            await self.say(uid, video=VIDEO)
+            await self.say(uid, "https://example.com")
+            await self.say(uid, "example.com")
+            await self.say(uid, "t . me / hello")
+            await self.say(
+                uid,
+                "Hi",
+                entities=[
+                    {
+                        "type": "text_link",
+                        "offset": 0,
+                        "length": 2,
+                        "url": "https://example.com",
+                    }
+                ],
+            )
+            await self.say(uid, "/media")
+            await self.press(uid, "media")
+            await self.press(uid, "allow")
+            await self.room.links.offer(p, "https://example.com")
+            for method, payload in self.net.calls[n:]:
+                self.assertNotIn(method, ("sendPhoto", "sendVideo", "sendInvoice"))
+                self.assertNotEqual(payload.get("chat_id"), p.peer)
+                self.assertNotIn("Allow media", str(payload))
+            self.assertFalse(p.offer)
+            self.assertFalse(p.timer_task)
+        self.assertFalse(await self.checkout_link("link1_fake", uid=61))
+
+    async def test_no_stale_minor_payment(self):
+        import time
+
+        import link_payments
+
+        await self.youth(61, 12)
+        await self.youth(62, 12)
+        p = self.room.users[61]
+        p.offer = link_payments.Offer(
+            "link1_test",
+            p.sid,
+            p.peer,
+            "https://example.com",
+            time.monotonic() + 100,
+            "old",
+        )
+        self.assertFalse(await self.checkout_link("link1_test", uid=61, qid="old"))
+        before = len(self.net.calls)
+        await self.pay_link("link1_test", uid=61)
+        self.assertTrue(
+            any(m == "refundStarPayment" for m, _ in self.net.calls[before:])
+        )
+        self.assertFalse(
+            any(args.get("chat_id") == 62 for _, args in self.net.calls[before:])
+        )
+
+    async def test_minor_chat_controls(self):
+        await self.youth(61, 11)
+        await self.youth(62, 11)
+        old = self.room.users[61].sid
+        _, p = await self.press(61, "quick1")
+        self.assertEqual(p["chat_id"], 62)
+        self.assertEqual(p["text"], "How are you?")
+        self.assertNotIn("Media", str((await self.say(61, "/chat"))[1]["reply_markup"]))
+        await self.say(61, "/report")
+        self.assertTrue(self.room.blocked(61, 62))
+        self.assertFalse(self.room.users)
+        await self.youth(61, 11)
+        await self.youth(63, 11)
+        _, p = await self.press(61, "quick1", old)
+        self.assertNotEqual(p.get("chat_id"), 63)
+        await self.say(61, "/exit")
+        self.assertFalse(self.room.users)
+
+    async def test_youth_typed_languages(self):
+        await self.youth(61, 10, True)
+        await self.youth(62, 10)
+        for a, b in [(61, 62), (62, 61)]:
+            for msg in (
+                "Hey! How are you?",
+                "Kaise ho bhai?",
+                "मैं ठीक हूँ 🙂",
+                "I like cricket.",
+            ):
+                method, response = await self.say(a, msg)
+                self.assertEqual(
+                    (method, response["chat_id"], response["text"]),
+                    ("sendMessage", b, msg),
+                )
+                self.assertTrue(response["protect_content"])
+                self.assertTrue(response["link_preview_options"]["is_disabled"])
+        self.assertFalse(self.room.users[61].allow)
+        self.assertFalse(self.room.users[62].offer)
+
+    async def test_youth_typed_filters(self):
+        from chat_safety import plain_text
+
+        for sample in (
+            "https://example.com",
+            "user@site.com",
+            "telegram.me/test",
+            "example。org",
+            "examp\u200ble.com",
+            "t dot me",
+            "WWW EXAMPLE COM",
+            "https：／／example．org",
+            "my school name is",
+            "मेरा घर",
+            "mera naam",
+            "my address is",
+            "send your pic",
+            "send me your address",
+            "@someone",
+            "photo bhejo",
+            "अपना नंबर भेजो",
+            "what is your phone number",
+            "let's meet",
+            "nine eight seven six",
+            "call me",
+            "123 456",
+            "१२३४५६७८९०",
+            "i n s t a",
+            "ig:profile",
+            "x" * 501,
+        ):
+            self.assertIsNone(plain_text(sample), sample)
+        await self.youth(61, 13)
+        await self.youth(62, 13)
+        for sample in (
+            "hello@example.org",
+            "send your photo",
+            "https://example.com",
+            "@test",
+            "WhatsApp",
+            "my school name is hello",
+        ):
+            method, response = await self.say(61, sample)
+            self.assertEqual((method, response["chat_id"]), ("sendMessage", 61))
+        self.assertFalse(self.room.users[61].offer)
+        self.assertFalse(bot.sessions)
+
+    async def test_youth_support(self):
+        self.app.bot_data["support_owner"] = 15
+        await self.youth(61, 16)
+        await self.say(61, "/exit")
+        n = len(self.net.calls)
+        await self.say(61, "/support example.org")
+        self.assertFalse(any(p.get("chat_id") == 15 for _, p in self.net.calls[n:]))
+        _, p = await self.say(61, "/support Delete my data")
+        self.assertIn("Request sent", p["text"])
+        mid = self.room.db.execute(
+            "SELECT mid FROM support_routes WHERE requester=61"
+        ).fetchone()[0]
+        ticket = {
+            **BASE,
+            "message_id": mid,
+            "chat": CHAT,
+            "from": SELF,
+            "text": self.net.calls[-2][1]["text"],
+        }
+        _, p = await self.say(15, "https://example.org", reply_to_message=ticket)
+        self.assertEqual(p["chat_id"], 15)
+        self.assertIn("Restricted", p["text"])
+
+    async def test_age_explicit_boundary(self):
+        import chat_safety
+
+        db = self.room.db
+        self.assertTrue(chat_safety.record(db, 61, 17))
+        self.assertFalse(chat_safety.record(db, 61, 18))
+        self.assertTrue(chat_safety.restricted(db, 61))
+        db.execute(
+            "UPDATE chat_age_band SET entered=entered-? WHERE uid=61",
+            (chat_safety.YEAR,),
+        )
+        self.assertTrue(chat_safety.record(db, 61, 18))
+        self.assertFalse(chat_safety.restricted(db, 61))
+        self.assertFalse(chat_safety.record(db, 61, 13))
+        self.assertFalse(chat_safety.record(db, 61, 18))
+
+    async def test_under18_all_attachments(self):
+        await self.youth(61, 14)
+        await self.youth(62, 14)
+        file = {"file_id": "file", "file_unique_id": "uid"}
+        payloads = [
+            {"document": dict(file, file_name="photo.jpg")},
+            {"animation": dict(file, duration=2, width=90, height=90)},
+            {"contact": {"phone_number": "12345678", "first_name": "Test"}},
+            {"location": {"latitude": 1.2, "longitude": 3.4}},
+            {"voice": dict(file, duration=2)},
+            {"video_note": dict(file, duration=2, length=60)},
+            {
+                "photo": [dict(file, width=45, height=55)],
+                "caption": "https://example.com",
+            },
+            {"video": VIDEO, "caption": "Hi"},
+        ]
+        for payload in payloads:
+            method, p = await self.say(61, **payload)
+            self.assertEqual((method, p["chat_id"]), ("sendMessage", 61))
+        self.assertFalse(self.room.users[61].timer_task)
+
     async def test_no_early_join(self):
         await self.say(16, "/chat")
         await self.press(16, "join")
-        self.assertEqual(self.room.users[16].phase, "name")
+        self.assertEqual(self.room.users[16].phase, "age")
         await self.say(16, "@realuser")
-        self.assertEqual(self.room.users[16].phase, "name")
-        await self.say(16, "Aman")
+        self.assertEqual(self.room.users[16].phase, "age")
         await self.say(16, "24")
+        await self.say(16, "Aman")
         await self.press(16, "female")
         await self.say(16, "12 Example Street")
         self.assertEqual(self.room.users[16].phase, "city")
@@ -757,8 +1335,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_edit_before_matching(self):
         await self.say(16, "/chat")
-        await self.say(16, "Aman")
         await self.say(16, "24")
+        await self.say(16, "Aman")
         await self.press(16, "male")
         await self.say(16, "Patna")
         sid = self.room.users[16].sid

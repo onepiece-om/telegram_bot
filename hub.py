@@ -3,6 +3,7 @@
 from telegram import InlineKeyboardMarkup as K
 
 import resources as r
+import vacancies as v
 from resources import back, btn
 
 HOME = "Aap kya karna chahte hain?"
@@ -31,7 +32,7 @@ def screen(state, page):
         return r.study_menu()
     if page == "jobs":
         return r.jobs_menu()
-    if page in r.SCOPE:
+    if page in v.SCOPE:
         return r.govt_menu(page)
     if page == "private":
         return r.private_menu()
@@ -54,14 +55,7 @@ def screen(state, page):
 
 async def search(ctx, mode, query):
     session = ctx.bot_data["session"]
-    cache = ctx.bot_data.setdefault("feed_cache", {})
     query = " ".join(query.split())[:120]
     if mode in ("study", "hi", "en", "lecture", "papers"):
         return await r.study(session, mode, query)
-    if mode in r.SCOPE:
-        return await r.government(session, cache, mode, query)
-    if mode in ("private", "remote", "intern", "fresher"):
-        return await r.private_jobs(session, cache, mode, query)
-    if mode == "jobs":
-        return r.jobs_menu()
     return home()

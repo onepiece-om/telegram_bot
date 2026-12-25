@@ -1,4 +1,4 @@
-"""Opt-in 18+ chat for one sequential Telegram polling process."""
+"""Opt-in age-separated chat for one sequential Telegram polling process."""
 
 import asyncio
 import logging
@@ -17,6 +17,7 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 import channel
+import chat_safety as safety
 import hub
 import link_payments
 
@@ -55,7 +56,33 @@ def cancel(sid):
     return K([[key("/exit", "exit", sid)]])
 
 
-def controls(sid):
+REPLIES = (
+    ("👋 Hi!", "How are you?"),
+    ("I’m good 🙂", "Not great today"),
+)
+
+
+def youth_controls(p):
+    rows = [
+        [key(label, f"quick{i * 2 + j}", p.sid) for j, label in enumerate(pair)]
+        for i, pair in enumerate(REPLIES)
+    ]
+    return K(
+        rows
+        + [
+            [
+                key("Block", "block", p.sid),
+                key("Report", "report", p.sid),
+                key("/exit", "exit", p.sid),
+            ]
+        ]
+    )
+
+
+def controls(p):
+    sid = p.sid
+    if p.age < safety.ADULT:
+        return youth_controls(p)
     return K(
         [
             [
@@ -69,6 +96,9 @@ def controls(sid):
 
 
 def details(p):
+    if p.age < safety.ADULT:
+        shared = [v for v in (p.gender, p.city) if v and v != "Not shared"]
+        return " · ".join(shared) if shared else "City and gender hidden"
     return f"{p.age} · {p.gender} · {p.city}"
 
 
@@ -105,7 +135,7 @@ def now():
 @dataclass
 class Entry:
     uid: int
-    phase: str = "name"
+    phase: str = "age"
     sid: str = field(default_factory=token)
     name: str = ""
     gender: str = "Not shared"
@@ -131,6 +161,7 @@ class Entry:
         self.sid = sid or token()
         self.peer = 0
         self.allow = False
+        self.offer = None
         self.started = 0
         self.floor = 0
         self.media_floor = 0
@@ -173,6 +204,8 @@ def timer_text(remaining):
 
 
 def media_status(me, peer):
+    if not safety.adults(me, peer):
+        return safety.RULES
     remaining = seconds_left(me)
     if remaining and me.timer_id:
         return "Media locked"
@@ -203,6 +236,7 @@ class Room:
     def __init__(self, bot, db):
         self.bot = bot
         self.db = db
+        safety.create(db)
         self.links = link_payments.LinkPayments(self)
         self.users = {}
         self.last = {}
@@ -241,6 +275,18 @@ class Room:
             ).fetchone()
         )
 
+    def adult_pair(self, p):
+        q = self.users.get(p.peer)
+        return bool(
+            safety.adults(p, q)
+            and self.users.get(p.uid) is p
+            and p.phase == q.phase == "active"
+            and q.peer == p.uid
+            and p.sid == q.sid
+            and safety.eligible(self.db, p)
+            and safety.eligible(self.db, q)
+        )
+
     def blocked(self, a, b):
         return bool(
             self.db.execute(
@@ -254,7 +300,7 @@ class Room:
         if self.banned(uid):
             await self.say(
                 uid,
-                "Random Chat unavailable. Adults only. Use /menu for other sections.",
+                "Random Chat unavailable. Use /menu for other sections.",
             )
             return
         # Remove New chat from the previous exit message. A stale button is also
@@ -275,30 +321,69 @@ class Room:
         p = self.users[uid] = Entry(uid)
         await self.say(
             uid,
-            "Random Chat · 18+ only\n\n1/4 · Choose a nickname\nUse letters, e.g. Blue Sky. Do not send your real full name, phone number or address.\n\nYour match sees your nickname, age, gender choice and the location you enter. The bot processes Telegram IDs. No secret chat. /exit cancels.",
-            cancel(p.sid),
+            "Random Chat · Enter your actual age in years (10–110).\n"
+            "Ages 10–17 · Match within 10–17 only. City and gender are optional. No photos, videos or links.\n"
+            "18+ · Type your age, e.g. 24.\n\n"
+            "Join only if you meet the age rules for Telegram where you live. EU, UK and Australia require 18+ for signup. Your ID and age group are saved to prevent switching. Ages are self-reported. /exit cancels.",
+            K(
+                [
+                    [key(str(n), "age" + str(n), p.sid) for n in row]
+                    for row in (range(10, 14), range(14, 18))
+                ]
+                + [[key("/exit", "exit", p.sid)]]
+            ),
+        )
+
+    async def youth_gender(self, p):
+        p.gender = "Not shared"
+        p.city = ""
+        p.move("gender")
+        await self.say(
+            p.uid,
+            "2/3 · Gender (optional)\nChoose what your match sees. You can hide this.",
+            gender_buttons(p.sid),
+        )
+
+    async def youth_city(self, p, retry=False):
+        prompt = "3/3 · City (optional)\nType a large city near you, like Patna or Dubai. Never send your neighbourhood, school, address or GPS."
+        if retry:
+            prompt = "City not recognised. Use a large city name only, or hide it."
+        await self.say(
+            p.uid,
+            prompt,
+            K([[key("Hide city", "hidecity", p.sid), key("/exit", "exit", p.sid)]]),
+        )
+
+    async def youth_preview(self, p, city):
+        p.city = city
+        p.move("confirm")
+        await self.say(
+            p.uid,
+            "What your match will see\n"
+            + profile(p)
+            + "\n"
+            + safety.RULES
+            + "\n\nBy joining, you share the details above with one match. Ages are unverified. Never share contact details or arrange meetups. Block or report unsafe chats.\n"
+            + safety.LOCKED,
+            K(
+                [
+                    [key("Confirm & find partner", "join", p.sid)],
+                    [key("Edit profile", "edit", p.sid), key("/exit", "exit", p.sid)],
+                ]
+            ),
         )
 
     async def setup(self, p, text):
         uid = p.uid
-        if p.phase == "name":
-            if not valid_label(text):
+        if p.phase == "age":
+            if not text.isdecimal() or len(text) > 3 or int(text) > safety.MAX_AGE:
                 await self.say(
-                    uid, "Use a nickname with 2–26 letters and spaces.", cancel(p.sid)
+                    uid, "Enter your actual age in years, e.g. 24.", cancel(p.sid)
                 )
                 return
-            p.name = text
-            p.move("age")
-            await self.say(
-                uid,
-                "2/4 · Your actual age in years?\nAdults only. Send a number.",
-                cancel(p.sid),
-            )
-        elif p.phase == "age":
-            if not text.isdecimal() or len(text) > 3 or int(text) > 110:
-                await self.say(uid, "Enter your age in years, e.g. 24.", cancel(p.sid))
-                return
-            if int(text) < 18:
+            age = int(text)
+            allowed = safety.record(self.db, uid, age)
+            if age < safety.MIN_AGE:
                 self.users.pop(uid, None)
                 with self.db:
                     self.db.execute(
@@ -306,12 +391,35 @@ class Room:
                         (uid, int(time.time()) + 86400),
                     )
                 await self.say(
+                    uid, "Random Chat starts at age 10. You cannot join.", hub.home()[1]
+                )
+                return
+            if not allowed:
+                self.users.pop(uid, None)
+                await self.say(
                     uid,
-                    "Random Chat is for adults only. Other sections are available.",
+                    "Age does not match your saved age group. Use /support for corrections.",
                     hub.home()[1],
                 )
                 return
-            p.age = int(text)
+            p.age = age
+            if age < safety.ADULT:
+                p.name = secrets.choice(safety.ALIASES)
+                await self.youth_gender(p)
+                return
+            p.move("name")
+            await self.say(
+                uid,
+                "2/4 · Choose a nickname, e.g. Blue Sky. No real full names or contact details. Your match sees your nickname, age, gender choice and city. This is not a secret chat.",
+                cancel(p.sid),
+            )
+        elif p.phase == "name":
+            if not valid_label(text):
+                await self.say(
+                    uid, "Use a nickname with 2–26 letters and spaces.", cancel(p.sid)
+                )
+                return
+            p.name = text
             p.move("gender")
             await self.say(
                 uid,
@@ -320,6 +428,12 @@ class Room:
             )
         elif p.phase == "gender":
             await self.say(uid, "Choose a gender option below.", gender_buttons(p.sid))
+        elif p.phase == "city" and p.age < safety.ADULT:
+            city = safety.city_name(text)
+            if city:
+                await self.youth_preview(p, city)
+            else:
+                await self.youth_city(p, True)
         elif p.phase == "city":
             if not valid_label(text, True):
                 await self.say(
@@ -433,7 +547,7 @@ class Room:
                 message_id=p.floor,
                 text=join_text(peer, status),
                 parse_mode="HTML",
-                reply_markup=controls(p.sid),
+                reply_markup=controls(p),
             )
         except TelegramError as error:
             if p.retry_after:
@@ -480,7 +594,7 @@ class Room:
         uid = p.uid
         if self.users.get(uid) is not p or p.phase != "confirm" or p.peer:
             return
-        if self.banned(uid):
+        if self.banned(uid) or not safety.eligible(self.db, p):
             self.users.pop(uid, None)
             await self.say(uid, "Random Chat unavailable.")
             return
@@ -492,6 +606,8 @@ class Room:
             for x in self.users.values()
             if x.uid != uid
             and x.phase == "wait"
+            and safety.compatible(p, x)
+            and safety.eligible(self.db, x)
             and now() - x.seen < WAIT
             and not self.blocked(uid, x.uid)
             and not self.banned(x.uid)
@@ -519,9 +635,11 @@ class Room:
             me.move("active", sid)
             me.peer = peer.uid
         for me, peer in ((q, p), (p, q)):
-            me.status = f"Media in {DELAY}s"
+            me.status = (
+                f"Media in {DELAY}s" if safety.adults(me, peer) else safety.RULES
+            )
             msg = await self.status_message(
-                me.uid, join_text(peer, me.status), controls(sid)
+                me.uid, join_text(peer, me.status), controls(me)
             )
             if not msg:
                 self.users.pop(p.uid, None)
@@ -554,7 +672,8 @@ class Room:
             # Use the connection deadline so API latency never extends the wait.
             await asyncio.sleep(max(0, deadline - shown + 1 - now()))
             if (
-                self.users.get(p.uid) is not p
+                not self.adult_pair(p)
+                or self.users.get(p.uid) is not p
                 or p.sid != sid
                 or p.timer_id != message_id
             ):
@@ -588,6 +707,9 @@ class Room:
             shown = left
 
     async def media(self, p, action):
+        if not self.adult_pair(p):
+            await self.say(p.uid, safety.LOCKED)
+            return
         q = self.users[p.peer]
         remaining = seconds_left(p)
         if remaining:
@@ -648,10 +770,62 @@ class Room:
         await self.refresh_status(q)
 
     def permission(self, p):
+        if not self.adult_pair(p):
+            return cancel(p.sid)
         actions = [key("Turn off" if p.allow else "Keep text only", "deny", p.sid)]
         if not p.allow:
             actions.insert(0, key("Allow media", "allow", p.sid))
         return K([actions, [key("/exit", "exit", p.sid)]])
+
+    async def youth_send(self, p, q, text):
+        if (
+            not q
+            or p.age >= safety.ADULT
+            or not safety.compatible(p, q)
+            or p.phase != "active"
+            or q.phase != "active"
+            or q.peer != p.uid
+            or p.sid != q.sid
+            or not safety.eligible(self.db, p)
+            or not safety.eligible(self.db, q)
+            or self.blocked(p.uid, q.uid)
+            or self.banned(p.uid)
+            or self.banned(q.uid)
+        ):
+            await self.leave(p.uid)
+            await self.optional(p.uid, "The session is no longer available.")
+            return
+        try:
+            await self.say(q.uid, text)
+            p.seen = q.seen = now()
+        except TelegramError:
+            await self.leave(p.uid)
+            await self.optional(p.uid, "Could not deliver. Chat closed.")
+
+    async def youth_relay(self, p, q, msg):
+        text = safety.plain_text(msg.text, msg.entities)
+        if text:
+            await self.youth_send(p, q, text)
+        else:
+            await self.say(
+                p.uid,
+                safety.LOCKED
+                + "\nUse plain text up to 500 characters, without numbers or formatting.",
+            )
+
+    async def quick(self, p, act):
+        if p.age >= safety.ADULT or not re.fullmatch(r"quick[0-9]{1,2}", act):
+            return
+        index = int(act[5:])
+        if index >= len(REPLIES) * 2:
+            return
+        while p.sent and now() - p.sent[0] >= 10:
+            p.sent.popleft()
+        if len(p.sent) >= 8:
+            await self.say(p.uid, "Slow down. Try again in a few seconds.")
+            return
+        p.sent.append(now())
+        await self.youth_send(p, self.users.get(p.peer), REPLIES[index // 2][index % 2])
 
     async def relay(self, p, msg):
         q = self.users[p.peer]
@@ -672,10 +846,18 @@ class Room:
             or msg.has_protected_content
             or msg.sender_chat
         ):
-            await self.say(p.uid, "Send original text or an approved photo/video only.")
+            await self.say(
+                p.uid,
+                "Send original text or an approved photo/video only."
+                if self.adult_pair(p)
+                else safety.LOCKED,
+            )
             return
         if msg.reply_to_message and msg.reply_to_message.message_id < p.floor:
             await self.say(p.uid, "Replies to older chats are not shared.")
+            return
+        if not self.adult_pair(p):
+            await self.youth_relay(p, q, msg)
             return
         if msg.text:
             text = scrub(msg.text)
@@ -810,7 +992,7 @@ class Room:
         if act == "report":
             buttons = [
                 [key("Spam", "spam", sid), key("Harassment", "abuse", sid)],
-                [key("Unsafe media", "unsafe", sid), key("Underage", "minor", sid)],
+                [key("Unsafe media", "unsafe", sid), key("Age concern", "minor", sid)],
                 [B("Main menu", callback_data="hub:home")],
             ]
             await self.say(
@@ -820,7 +1002,7 @@ class Room:
             )
         else:
             kb = (
-                controls(p.sid)
+                controls(p)
                 if p and p.phase == "active" and not current
                 else hub.home()[1]
             )
@@ -903,6 +1085,9 @@ class Room:
             else:
                 return False
             if p and p.phase == "active" and p.sid == sid and act == "media":
+                if not self.adult_pair(p):
+                    await query.answer(safety.LOCKED, show_alert=True)
+                    return True
                 remaining = seconds_left(p)
                 if remaining > 0:
                     await query.answer(
@@ -951,9 +1136,7 @@ class Room:
             and p.phase == "active"
             and act in ("next", "start", "menu", "chat", "join", "edit")
         ):
-            await self.say(
-                uid, "Pehle /exit se current chat end karein.", controls(p.sid)
-            )
+            await self.say(uid, "Pehle /exit se current chat end karein.", controls(p))
             return True
         if act == "next":
             await self.say(uid, "This button has expired. Use /exit to leave.")
@@ -991,27 +1174,44 @@ class Room:
             if p.phase != "active" or act in ("start", "menu"):
                 await self.say(uid, *hub.home())
             return True
-        if query and p.phase == "gender" and act in GENDERS:
+        if query and p.phase == "age" and re.fullmatch(r"age1[0-7]", act):
+            await self.setup(p, act[3:])
+        elif query and p.phase == "gender" and act in GENDERS:
             p.gender = GENDERS[act]
             p.move("city")
+            if p.age < safety.ADULT:
+                await self.youth_city(p)
+                return True
             await self.say(
                 uid,
                 "4/4 · City anywhere in the world\nDubai, UAE  ·  Patna, Bihar, India\nState and country are optional. No GPS or street address.",
                 cancel(p.sid),
             )
-        elif query and p.phase == "confirm" and act == "edit":
-            del self.users[uid]
-            await self.begin(uid)
+        elif query and p.phase == "city" and p.age < safety.ADULT and act == "hidecity":
+            await self.youth_preview(p, "")
+        elif query and p.phase == "confirm" and act == "edit" and p.age < safety.ADULT:
+            await self.youth_gender(p)
+        elif query and p.phase == "confirm" and act == "edit" and p.age >= safety.ADULT:
+            p.move("name")
+            await self.say(uid, "Choose your new nickname.", cancel(p.sid))
         elif query and p.phase == "confirm" and act == "join":
             await self.join(p)
         elif p.phase == "active" and (
             act == "media" or (query and act in ("allow", "deny"))
         ):
             await self.media(p, act)
+        elif query and p.phase == "active" and act.startswith("quick"):
+            await self.quick(p, act)
         elif query or act:
             await self.say(uid, "This action is unavailable. Use /exit to leave.")
         elif p.phase == "active":
             await self.relay(p, msg)
+        elif (
+            p.phase == "city"
+            and p.age < safety.ADULT
+            and (msg.entities or msg.location or msg.contact or msg.caption)
+        ):
+            await self.youth_city(p, True)
         elif msg.forward_origin or not text or msg.via_bot:
             await self.say(uid, "Use typed text or the buttons only. /exit to cancel.")
         else:

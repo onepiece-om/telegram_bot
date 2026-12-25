@@ -34,9 +34,11 @@ from telegram.ext import (
 import channel
 import display
 import hub
+import job_ui
 import link_payments
 import random_chat
 import sources as src
+import support
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -46,10 +48,10 @@ HELP = """Multi Bot
 /start or /menu · Choose a section
 /videos · Search your channels and online sources
 /study · Topic notes, books, videos and papers
-/jobs · Choose a job type
-/govt · Government notices
-/private · Company jobs
-/chat · Random Chat · 18+ · /exit to leave, /media for consent
+/jobs · Choose a job type or send /jobs Sales in Patna
+/govt SSC CGL · Government listings
+/private Sales in Patna · Company jobs
+/chat · 10–17 text only where eligible · 18+ media by consent · /exit to leave
 
 Search videos
 Send a title or use /find followed by a title. In private chat, channel matches appear first. Use All, Channel or Online to filter results.
@@ -60,9 +62,10 @@ Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Ad
 /online name searches the web sources only.
 /random picks a video. /popular shows Archive titles.
 /videos opens all categories. /id shows your user ID.
+/support · Private help and data requests. /paysupport · Star payments.
 
 Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
-ABOUT = "Multi Bot · Videos, Padhai, Jobs and opt-in adult Random Chat. /privacy for chat data. Video search · Internet Archive, optional YouTube and TMDB, plus connected channels. Streaming data via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB."
+ABOUT = "Multi Bot · Videos, Padhai, Jobs and age-separated Random Chat. /privacy for chat data. Video search · Internet Archive, optional YouTube and TMDB, plus connected channels. Streaming data via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB."
 ALIASES = {
     "series": "shows",
     "tv": "shows",
@@ -265,7 +268,10 @@ async def command(update, ctx):
     name = update.message.text.split()[0].split("@")[0][1:].lower()
     name = ALIASES.get(name, name)
     state = hub.state_for(update, ctx)
-    term = " ".join(ctx.args or [])
+    term = " ".join(update.message.text.split()[1:])
+    if name == "support":
+        await update.message.reply_text("Open /support in a private chat with the bot.")
+        return
     if name in ("exit", "media", "block", "report"):
         await update.message.reply_text("Use /chat in a private chat.")
         return
@@ -293,7 +299,7 @@ async def command(update, ctx):
             return
         page = "home" if name in ("start", "menu", "stop") else name
         text, kb = hub.screen(state, page)
-        if term and name in ("study", "govt", "private"):
+        if term and name in ("study", "jobs", "govt", "private"):
             await hub_search(update, ctx, name, term)
             return
         await update.message.reply_text(text, reply_markup=kb)
@@ -302,10 +308,12 @@ async def command(update, ctx):
         await update.message.reply_text(HELP, reply_markup=hub.home()[1])
     elif name == "privacy":
         await update.message.reply_text(
-            "Random Chat · 18+ only\n"
-            "Your match sees your chosen nickname, age, gender choice and the location you enter. They are self-reported. The bot sees Telegram IDs and processes messages. No end-to-end secrecy. "
-            "Profiles and matches are temporary. Reports, blocks and bans retain IDs in the operator database. An underage entry creates a 24-hour restriction. Telegram may retain messages. "
-            "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services."
+            "Random Chat · 10+ where eligible. Ages are self-reported and unverified.\n"
+            "Ages 10–17 · You match only with people who also enter 10–17. Your match sees a generated nickname and the optional gender and city you confirm. You can hide either. Your exact age is hidden. City names are checked offline using GeoNames data. Filtered text only. No media, links or Stars purchases for links. Never share contact details. Use /block or /report if unsafe.\n"
+            "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
+            "The bot processes Telegram IDs and messages. No end-to-end secrecy. Chat profiles and matches are temporary. IDs, age group (under 10, each age from 10 to 17, or adult), timestamp and conflicting age flags can persist to prevent switching. Reports, blocks and bans retain account IDs. Telegram may retain messages. "
+            "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services.\n\n"
+            "For help or a manual data deletion request, use /support in private. The operator receives your Telegram user ID and message. Reply routing IDs and timestamps expire after 7 days and are removed on startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
         )
     elif name == "about":
         await update.message.reply_text(ABOUT)
@@ -313,7 +321,7 @@ async def command(update, ctx):
         await update.message.reply_text(f"Your ID: {update.effective_user.id}")
     elif name == "remove":
         await channel.remove(update, ctx)
-    elif name == "find" and not ctx.args:
+    elif name == "find" and not term:
         await update.message.reply_text("Try /find Planet Earth or send a title.")
     else:
         state.clear()
@@ -322,6 +330,9 @@ async def command(update, ctx):
 
 
 async def hub_search(update, ctx, mode, term):
+    if mode in job_ui.NAMES or mode == "jobs":
+        await job_ui.run(update, ctx, mode, term, edit)
+        return
     m = await update.message.reply_text("Searching…")
     await edit(m, *await hub.search(ctx, mode, term))
 
@@ -331,10 +342,15 @@ async def on_text(update, ctx):
         return
     state = hub.state_for(update, ctx)
     mode = state.get("mode", "home")
+    # Telegram can mark a pasted command as PRE/CODE instead of BOT_COMMAND.
+    head = update.message.text.split()[0].lower()
+    if head in ("/jobs", "/govt", "/private", "/find", "/videos", "/job", "/sarkari"):
+        await command(update, ctx)
+        return
     if mode == "videos":
         await run_search(update, ctx, "all", update.message.text)
         return
-    if mode in ("home", "jobs"):
+    if mode == "home":
         text, kb = hub.screen(state, mode)
     else:
         await hub_search(update, ctx, mode, update.message.text)
@@ -502,6 +518,9 @@ async def on_callback(update, ctx):
     parts = q.data.split(":")
     action = parts[0]
     flow = hub.state_for(update, ctx)
+    if action in ("job", "browse"):
+        await job_ui.callback(update, ctx, parts, edit)
+        return
     if action in ("hub", "menu", "help"):
         page = (
             parts[1]
@@ -637,7 +656,7 @@ COMMANDS = {
     "jobs": "Choose Government or Private",
     "govt": "Government notices",
     "private": "Private jobs by role and city",
-    "chat": "Random chat · 18+",
+    "chat": "Random chat · 10–17 text only, 18+ adult mode",
     "exit": "Leave chat or queue",
     "media": "Manage chat media permission",
     "terms": "Link sharing terms",
@@ -654,12 +673,14 @@ COMMANDS = {
     "help": "Search tips",
     "id": "Show your user ID",
     "privacy": "How chat data is handled",
+    "support": "Private help and data requests",
     "about": "About this bot",
 }
 
 
 async def start(app):
     app.bot_data["db"] = channel.database()
+    support.configure(app)
     room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
     room.task = asyncio.create_task(room.housekeeping())
     app.bot_data["session"] = aiohttp.ClientSession()
@@ -721,6 +742,12 @@ def build(token, request=None):
     if request:
         builder.request(request).get_updates_request(request)
     app = builder.build()
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, support.handle
+        ),
+        group=-2,
+    )
     app.add_handler(PreCheckoutQueryHandler(link_payments.precheckout), group=-1)
     app.add_handler(
         MessageHandler(

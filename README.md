@@ -6,31 +6,34 @@ Private chat mein **Start** dabayein. Active Random Chat ko chhodne ke liye /exi
 | --- | --- |
 | Videos | `/videos` par title bhejein. Example `/find Planet Earth`. |
 | Padhai | `/study` → Hindi/English notes, lectures, papers, NCERT ya SWAYAM. Example `/study Photosynthesis`. |
-| Jobs | `/jobs` par pehle Government Jobs ya Private Jobs choose karein. |
+| Jobs | `/jobs` par Government Jobs ya Private Jobs choose karein. Seedha /jobs SSC CGL ya /jobs Sales in Patna bhi bhej sakte hain. |
 | Government Jobs | Bihar ya Central select karke post/exam likhein. Example `/govt SSC CGL`. |
 | Private Jobs | Role ke baad “in” aur city likhein. Example `/private Accountant in Patna`. Fresher, remote aur internship filters bhi hain. |
-| Random Chat · 18+ | `/chat` se joining form. Profile confirm karne ke baad match milega. `/exit` se queue ya chat chhodein. |
+| Random Chat · 10+ where eligible | `/chat` se joining form. Profile confirm karne ke baad match milega. `/exit` se queue ya chat chhodein. |
 
 ### Coverage
 
 - Padhai mein Wikipedia introduction mil sakta hai. Ye prepared exam notes nahi hain. Hindi ke liye Devanagari mein topic bhejna useful hai. Education links PDF searches, lectures, courses aur paper portals kholte hain.
-- Govt mode mein BPSC, BSSC, BTSC aur UPSC ke selected pages ke notice titles check hote hain. SSC, RRB Patna aur IBPS ke liye direct portal links hain. Eligible notices aur open vacancies alag ho sakti hain. Last date, eligibility aur apply link original notice mein verify karein.
-- Private mode mein selected Greenhouse company boards (Razorpay, PayPay India, Groww) check hote hain. Wider search ke liye LinkedIn, Indeed aur company search buttons khulte hain. In websites ki listings bot mein import nahi hoti. Bot apply ya payment nahi karta.
+- Jobs mein search, filters, numbered results, Next, Read more aur Back sab Telegram ke andar hain. **Apply on website** se hi recruitment site khulti hai. Form, CV, fees aur login website par hi handle karein. Bot aapki application submit nahi karta.
+- Government mein Bihar (BPSC, BSSC, BTSC, Patna district) aur Central (UPSC, SSC Eastern Region, RRB Patna, IBPS) ke selected listing pages check hote hain. /govt se category choose karein. Notice par supported PDF mila toh shuru ke 8 pages tak ka text dikhta hai. Scanned PDF, redirects, 6 MB se badi file ya unreadable notice par sirf available listing details milengi.
+- Private mein Razorpay, PayPay India, Groww, Syner-G, Paytm Payments Services aur Meesho ke selected Greenhouse aur Lever boards check hote hain. /private fresher in Patna, /private remote Sales, /private B.Com in Patna ya /private internship try karein. Role, company, location aur selected qualification keywords available listing data se match hote hain.
+- Jobs mein search words ka matching server par hota hai. Known expired dates aur duplicates filter hote hain. Application link waale results pehle aate hain. Sabhi websites aur vacancies cover nahi hoti. Eligibility, fee, date aur salary ka text automated extraction se milta hai. Application submit karne se pehle recruiting site par confirm karein. Missing deadline ka matlab confirmed opening nahi hai.
+- Search results 10 minute valid hain. Refresh ke pehle 30 seconds tak recent data reuse ho sakta hai. Failed sources ka naam results mein dikhta hai. Queries ko bot database mein save nahi karta.
 - Study aur Jobs ke liye extra API key ki zaroorat nahi. Sites, quotas, page formats aur network access par results depend karte hain. Listings 10 minutes tak memory mein cache hoti hain. Section state restart par reset ho jaati hai.
 - Study/video queries search providers ko jaa sakti hain. External links kholne par search words us site ko jaate hain. Personal flow ke liye bot ki private chat use karein.
 
-## Random Chat · 18+
+## Random Chat · 10+ where eligible
 
-1. Private chat mein /chat kholein. Nickname, age, gender aur city enter karein. Gender ke liye “Prefer not to say” par “Not shared” dikhega. Kisi bhi desh ki city manually likhein, jaise Dubai, UAE ya Patna, Bihar, India. State aur country optional hain. Bot country guess ya automatically add nahi karta. GPS share na karein. Apna profile check karein aur 18+ confirmation ke baad Join dabayein.
-2. Do alag adult accounts ko isi bot mein join karna hoga. Global queue mein jo available hai, usse random match hota hai. Koi simulated user nahi hai. Queue/profile 10 minutes mein expire hote hain. Chat 20 minutes inactivity ke baad band ho jaati hai. Active chat mein partner switch nahi hota. /exit ya /stop se chat end karein. Uske baad hi exit message par New chat button milega. Previous match se turant reconnect nahi hoga.
-3. Joining message par partner ki self-reported details dikhti hain. Bot age ya location verify nahi karta. Under-18 age enter karne par 24 hours ka restriction lagta hai. Ye age verification system nahi hai. Live use ke liye operator ko appropriate age assurance aur moderation arrange karni hogi.
-4. /media se photo/video sharing manage karein. Connection ke 60 seconds ke baad dono Allow media choose karein. Captions, forwards, locations, voice, contacts aur document files relay nahi hote. Plain text immediately allowed hai. /media se sharing off kar sakte hain. Har naye match par timer aur consent reset hote hain.
+1. Start /chat and enter your actual age first. Below 10 cannot join. Telegram eligibility and local age requirements still apply. See https://telegram.org/tos. There is no ID or location verification. The bot only knows the age entered, so someone could lie.
+2. Ages 10–17 share one pool. A 10-year-old can match with a 17-year-old based on self-reported ages. The match sees a random alias, the 10–17 range and only the city and gender you choose to share. Each field can be hidden separately. Edit the preview before confirmation. The bot never uses your GPS or sends the city entry to a geocoding service. The city and gender remain in the temporary session and can appear in Telegram message history. Matching never filters by either field. Plain typed text (up to 500 characters) and quick replies are available. No photos, videos, files, forwards, links, media requests, countdown, or link invoices. Contact requests, digits, rich text and links are filtered. Filters may reject ordinary messages and miss attempts to conceal information. Use /report for concerns. Do not share identifying details.
+3. The server stores the Telegram user ID, age band (under 10, each year 10–17, or 18+), date entered and any adult-to-minor review flag in SQLite. The band survives restarting and /exit. Moving up is limited to one year per 365 elapsed days. Conflicting adult-to-child declarations pause matching until manual review. Ask /support for corrections. Set up moderation and applicable eligibility safeguards before offering the service.
+4. Adults match with adults and provide a nickname, gender choice and city. /media allows photo and video sharing after 60 seconds with mutual consent. Each match resets consent. Registration and queues time out after 10 minutes of inactivity, active chats after 20. Messages are not end-to-end encrypted.
 5. /exit se dono sides ko exit message aur duration dikhenge. /block se rematch band. /report se block aur report save hoti hai. Reason button optional hai. Last partner ke liye 30 minutes tak, agla match ya restart hone se pehle, exit message par Block aur Report available hain. Active chat mein /menu, /start aur /chat current match ko nahi badalte. Block aur Report current conversation ko turant end karte hain.
 6. Bot Telegram profile forward nahi karta. Text aur file IDs ko Telegram Bot API ke through relay karta hai. File contents, metadata aur self-entered details identify kar sakte hain. No end-to-end secrecy. Do not share personal or intimate content. Contact filtering is approximate. The bot does not automatically screen images or video.
 
 ### Link sharing and Telegram Stars
 
-- In an active Random Chat, send one visible website address by itself. The bot sends the sender a private invoice for **1 Telegram Star (XTR)**. Only a verified payment sends that link to the same partner. The next URL needs a new payment. Ordinary messages and matches remain free.
+- In an active adult Random Chat, send one visible website address by itself. The bot sends the sender a private invoice for **1 Telegram Star (XTR)**. Only a verified payment sends that link to the same partner. The next URL needs a new payment. Ordinary messages and matches remain free.
 - A new unpaid invoice replaces the previous one. Invoices expire after five minutes or at the end of the match. A checkout in progress gets a short grace period for Telegram's payment confirmation. Payment never changes media consent.
 - Use a standard HTTP or HTTPS address with a domain name. The bot adds HTTPS to a bare domain. Links hidden under text, multiple links, links in media captions, Telegram and WhatsApp contact domains are blocked. Filters are approximate. The bot does not verify website safety or follow links.
 - Set TELEGRAM_BOT_TOKEN and ADMIN_IDS, use persistent SQLite storage and run one polling process. No additional payment provider token is needed. Check /terms and /paysupport in private. Before taking real payments, test with two adult accounts in the [Telegram test environment](https://core.telegram.org/bots/payments-stars). These automated tests simulate Telegram payments.
@@ -40,7 +43,7 @@ Private chat mein **Start** dabayein. Active Random Chat ko chhodne ke liye /exi
 ### Operator setup
 
 - Set ADMIN_IDS to trusted numeric Telegram user IDs before public use. Admin commands work in private: /reports shows the latest 15 open reports, /ban USER_ID disconnects a user and disables their random chat, /unban USER_ID restores it, /resolve REPORT_NUMBER marks an item reviewed. Reports are stored for manual review. There is no automatic human moderation or external abuse notification.
-- Keep DB_PATH on a private persistent disk. SQLite holds the channel index, blocks, reports, bans and temporary underage restrictions. Reports include both IDs, session key, optional reason and timestamp. Resolved entries remain in SQLite until the operator deletes them. Chat bodies and files are not archived by this code. Telegram and your hosting provider have separate data policies. Secure the disk, backups and logs and provide a contact for privacy or abuse requests.
+- Keep DB_PATH on a private persistent disk. SQLite holds the channel index, blocks, reports, bans and age eligibility records. Reports include both IDs, session key, optional reason and timestamp. Resolved entries remain in SQLite until the operator deletes them. Chat bodies and files are not archived by this code. Telegram and your hosting provider have separate data policies. Secure the disk, backups and logs and provide a contact for privacy or abuse requests.
 - Run one process only. Profiles, consent, queues and matches are in memory. Restarting clears them. Serial update processing suits a small deployment. Slow external searches may delay chat. No credentials included. Test with two consenting adult accounts before opening to users.
 - For a test: account A and B each select Random Chat, enter their profiles and confirm. Check reciprocal profiles and both directions of text. Check an early media attempt stays locked, both choose /media after a minute, then /exit on A should close B too. Check the age gate, report handling and persistent volume before inviting other people.
 - Telegram displays the actual fonts and colors. The chat preview uses sample values.
@@ -49,7 +52,7 @@ Private chat mein **Start** dabayein. Active Random Chat ko chhodne ke liye /exi
 
 Python service, Dockerfile or Procfile worker mein se sirf ek start karein. Docker mein persistent volume ko /app/data par UID 10001 ke liye writable rakhein. .env.example sirf template hai. Token ko hosting dashboard mein secret ke taur par set karein, Git mein nahi. Purana bot pehle stop karein.
 
-ZIP extract karke files ko repo root mein push karein. Python 3.11 ya 3.12 use karke us folder se run karein jahan `bot_final.py` hai. Project ki saari Python files saath rakhein.
+For Codespaces, upload FindBuddy-Update.zip at the telegram_bot repository root and run python3 FindBuddy-Update.zip --push. The installer updates supported versions, verifies origin/main and removes its ZIP. Keep .env on the server only. Python 3.11 ya 3.12 use karke us folder se run karein jahan `bot_final.py` hai. Project ki saari Python files saath rakhein.
 
     python -m pip install -r requirements.txt
     python bot_final.py
@@ -119,8 +122,26 @@ Tests Telegram dispatcher ke saath simulated network responses use karte hain. R
 
 Use /start → Videos → All categories for the complete menu. The first screen shows up to five tappable results per page. Files with matching cleaned titles are grouped into options. For channel episodes, use a caption like `Panchayat S01E02 #shows` or `Panchayat Season 1 Episode 2`. Use the same series name before the episode code on every post. Search the series name to group multiple episodes by season, then tap the season for episode buttons. Single matches may appear directly. Online providers use their own metadata. Results depend on available sources. The Telegram app controls fonts, colors, wallpaper and button width.
 
-## Live chat status
+## Adult chat status
 
 The bot shows the partner’s nickname in the connection message with one row of controls. Text replies have no automatic name prefix. The media countdown changes in place at 45, 30 and 15 seconds remaining. At 60 seconds both users can choose whether to allow media. Tap Media for the precise remaining time. Sending a photo, video or /media in the first minute starts one private countdown for that sender. It edits the same notice each second, measured from the connection time. At 00:00 the notice offers a choice about media sharing. Repeated attempts do not reset the clock. The bot discards early uploads. Send a fresh file after both people agree. Leaving the chat stops the timer. Telegram delays or failed edits can affect the display. The server enforces the timer and both permissions independently.
 
 On exit the bot tries to remove its temporary status and sends a short duration summary. Participant messages stay in Telegram history. Stale buttons cannot replace a live match. The previous image renderer and its fonts, artwork and resvg dependency are no longer needed.
+
+## Private support
+
+Send /id in your private chat with FindBuddy. On the Oracle server, after deployment, run the following from the repository root.
+
+    .venv/bin/python setup_support.py && sudo systemctl restart telegrambot
+
+Enter your numeric user ID at the prompt. This changes only SUPPORT_USER_ID in the existing server .env. Never upload that file. Your username can change. Check /support from your own account and look for “Support inbox connected”. The recipient must have started the bot. This role grants no moderation, channel or refund permissions.
+
+Users can open /support in private and reply to the prompt or send /support followed by a question. Use /exit first if Random Chat is open. Messages must be typed text of up to 1,500 characters, at most three requests in five minutes per user. For restricted ages, both support messages and replies use the stricter 500-character text filter. For Stars use /paysupport. As the operator, use Telegram Reply on a request within seven days. The bot sends only the text you type. Do not sign replies with private information.
+
+The operator gets the user's Telegram ID and request text. The bot stores only routing IDs and a timestamp in SQLite, expiring after seven days with cleanup at startup or the next support exchange. Telegram may keep the messages. Review and handle data access and deletion requests manually. The bot does not automatically delete user data when someone sends a request.
+
+## City names
+
+For ages 10–17 the bot accepts large city names only. If a city is missing, choose a nearby large city or Hide city. A typed address is never shown verbatim. Names are normalised and can be ambiguous. Check the preview before sharing.
+
+The bundled city_names.json contains names and selected aliases derived from [GeoNames](https://www.geonames.org/) via geonamescache 3.0.2, under the [Creative Commons Attribution 4.0 licence](https://creativecommons.org/licenses/by/4.0/). Entries are filtered to recorded populations of at least 100,000, transliterated or normalised, and supplemented with common names. No coordinates are included.
