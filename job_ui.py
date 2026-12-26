@@ -201,10 +201,14 @@ class Results:
     reasons: tuple = ()
     profile: tuple | None = None
     born: object = None
+    place: tuple | None = None
     saved: dict = field(default_factory=dict)
 
     def checks(self, j):
-        return prefs.checks(j, self.profile, self.born, self.saved.get(j.detail_url))
+        lines = prefs.checks(j, self.profile, self.born, self.saved.get(j.detail_url))
+        if self.profile and self.profile[0]:
+            lines += prefs.area_line(j, self.place)
+        return lines
 
     def button(self, label, action, index=0, part=0):
         return B(label, callback_data=f"job:{self.token}:{action}:{index}:{part}")
@@ -223,6 +227,8 @@ class Results:
             )
         if self.profile and self.profile[0] and not self.born:
             lines.append("🎂 Age match ke liye /jobprofile mein date of birth add kijiye.")
+        if self.profile and self.profile[0] and not self.place:
+            lines.append("📍 Apne state ki jobs upar dekhne ke liye /jobprofile mein location add kijiye.")
         combined = self.mode in v.SCOPE and v.topic(self.query)
         if combined:
             lines.append("Boards + Sarkari Result")
@@ -526,6 +532,8 @@ class Results:
             heading.append(f"Details {part + 1}/{len(pieces)}")
         if tabs:
             rows.append(tabs)
+        if prefs.is_opening(j):
+            rows.append([self.button("📄 Documents", "docs", i)])
         if j.can_apply():
             rows.append([B("Apply on website ↗", url=j.apply)])
         rows.append(
@@ -605,12 +613,14 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
             hits,
             prefs.get(update, ctx),
             prefs.get_dob(db, ctx.bot.id, update.effective_user.id),
+            prefs.get_place(db, ctx.bot.id, update.effective_user.id),
         )
     res = register(update, ctx, mode, query, hits, missing, total)
     res.reasons = reasons
     if mode not in ju.TYPES and prefs.valid(update):
         res.profile = prefs.get(update, ctx)
         res.born = prefs.get_dob(db, ctx.bot.id, update.effective_user.id)
+        res.place = prefs.get_place(db, ctx.bot.id, update.effective_user.id)
         urls = [j.detail_url for j in hits if j.detail_url]
         for start in range(0, len(urls), 400):
             batch = urls[start : start + 400]
@@ -654,6 +664,14 @@ async def callback(update, ctx, parts, edit):
         await run(update, ctx, res.mode, res.query, edit, q.message, True)
     elif action == "page":
         await edit(q.message, *res.listing(i))
+    elif action == "docs" and i < len(res.hits):
+        job = res.hits[i]
+        await edit(
+            q.message,
+            f"{r.short(display(job.title), 155)}\n\n"
+            + prefs.documents(job, res.saved.get(job.detail_url)),
+            K([[res.button("‹ Job details", "open", i)], r.back("jobs")]),
+        )
     elif action == "open" and i < len(res.hits):
         await edit(
             q.message,

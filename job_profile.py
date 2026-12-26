@@ -127,6 +127,8 @@ def setup(db):
              PRIMARY KEY(bot,uid))""")
         db.execute("""CREATE TABLE IF NOT EXISTS job_dob(
              bot INTEGER, uid INTEGER, dob TEXT, PRIMARY KEY(bot,uid))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS job_place(
+             bot INTEGER, uid INTEGER, city TEXT, state TEXT, PRIMARY KEY(bot,uid))""")
 
 
 def get_dob(db, bot, uid):
@@ -173,6 +175,7 @@ def save(db, bot, uid, values):
     with db:
         if values is None or not values[0]:
             db.execute("DELETE FROM job_dob WHERE bot=? AND uid=?", (bot, uid))
+            db.execute("DELETE FROM job_place WHERE bot=? AND uid=?", (bot, uid))
         if values is None:
             db.execute("DELETE FROM job_preferences WHERE bot=? AND uid=?", (bot, uid))
         else:
@@ -206,11 +209,30 @@ def summary(values):
 
 def dob_line(flow):
     born = flow.get("dob")
-    return f"\nDate of birth · {born:%d-%m-%Y}" if born else ""
+    text = f"\nDate of birth · {born:%d-%m-%Y}" if born else ""
+    place = flow.get("place")
+    if place:
+        text += "\nLocation · " + ", ".join(x for x in place if x)
+    return text
 
 
 async def text_input(update, ctx, flow):
-    """Typed date of birth. Returns False when no date was asked for."""
+    """Typed date of birth or location. False when neither was asked for."""
+    if flow.get("stage") == "place":
+        place = parse_place(update.message.text)
+        if not place:
+            await update.message.reply_text(
+                "State ka poora naam likhiye, jaise Bihar ya Patna, Bihar"
+            )
+            return True
+        flow["place"] = place
+        if flow["back_to"] == "manage":
+            uid = update.effective_user.id
+            save_place(ctx.bot_data["db"], ctx.bot.id, uid, place)
+            clear_results(ctx, uid)
+        text, kb = screen(flow, flow["back_to"])
+        await update.message.reply_text(text, reply_markup=kb)
+        return True
     if flow.get("stage") != "dob":
         return False
     born = parse_dob(update.message.text)
@@ -239,7 +261,7 @@ def screen(flow, stage):
             "💼 Aapke liye relevant jobs pehle dikhayein?\n\n"
             "Aapki permission se FindBuddy aapka work status, field aur padhai Telegram ID ke saath save karega. "
             "In choices se Government Jobs aur Private Jobs ka order badlega. Baaki jobs bhi dikhengi. "
-            "Age match ke liye date of birth aap chahein to add kar sakte hain.\n\n"
+            "Behtar match ke liye date of birth aur location aap chahein to add kar sakte hain.\n\n"
             "Profile employers, job websites ya support group ko nahi bheji jaayegi. "
             "Skip par sirf aapki Skip choice yaad rahegi. /jobprofile se kabhi bhi badlein ya delete karein."
         )
@@ -253,6 +275,13 @@ def screen(flow, stage):
         rows = [opts[i : i + 2] for i in range(0, len(opts), 2)]
         if stage != "status":
             rows.append([button("‹ Back", "back")])
+    elif stage == "place":
+        text = (
+            "📍 Apna state likhiye, jaise Bihar ya Patna, Bihar\n\n"
+            "Yeh aapki Telegram ID ke saath sirf job matching ke liye save hoga. "
+            "Profile delete karne par yeh bhi delete ho jayega."
+        )
+        rows = [[button("‹ Back", "back")]]
     elif stage == "dob":
         text = (
             "🎂 Apni date of birth likhiye, jaise 15-08-2000\n\n"
@@ -269,7 +298,7 @@ def screen(flow, stage):
         )
         rows = [
             [button("Save & continue", "save")],
-            [button("🎂 Date of birth", "dob")],
+            [button("🎂 Date of birth", "dob"), button("📍 Location", "place")],
             [button("‹ Back", "back")],
         ]
     elif stage == "manage":
@@ -281,7 +310,7 @@ def screen(flow, stage):
         )
         rows = [
             [button("Edit profile", "edit"), button("Delete profile", "delete")],
-            [button("🎂 Date of birth", "dob")],
+            [button("🎂 Date of birth", "dob"), button("📍 Location", "place")],
         ]
     else:
         text = "Saved job preferences delete karein? Agli search pe dobara consent poochha jayega."
@@ -309,6 +338,7 @@ async def begin(update, ctx, edit, msg=None, pending=None):
         answers=[],
         current=current,
         dob=get_dob(ctx.bot_data["db"], ctx.bot.id, update.effective_user.id),
+        place=get_place(ctx.bot_data["db"], ctx.bot.id, update.effective_user.id),
         until=time.monotonic() + 600,
     )
     view = screen(flow, "manage" if current and current[0] else "consent")
@@ -350,7 +380,10 @@ async def handle(update, ctx, parts, edit):
     if stage in ("manage", "review") and action == "dob":
         flow["back_to"] = next_stage = stage
         next_stage = "dob"
-    elif stage == "dob" and action == "back":
+    elif stage in ("manage", "review") and action == "place":
+        flow["back_to"] = stage
+        next_stage = "place"
+    elif stage in ("dob", "place") and action == "back":
         next_stage = flow["back_to"]
     elif stage == "manage" and action in ("edit", "delete"):
         next_stage = "consent" if action == "edit" else "confirm"
@@ -389,6 +422,8 @@ async def handle(update, ctx, parts, edit):
     clear_results(ctx, uid)
     if values and values[0] and flow.get("dob"):
         save_dob(ctx.bot_data["db"], ctx.bot.id, uid, flow["dob"])
+    if values and values[0] and flow.get("place"):
+        save_place(ctx.bot_data["db"], ctx.bot.id, uid, flow["place"])
     pending = flow.get("pending")
     flow.clear()
     if pending:
@@ -552,14 +587,110 @@ def checks(job, profile, born, saved=None):
     return lines
 
 
-def bihar(job):
-    text = f"{job.title} {job.employer} {job.location}"
-    return bool(re.search(r"\b(bihar|patna|bpsc|bssc|btsc)\b", text, re.I))
+# State -> words that identify its vacancies in a title or location.
+STATES = {
+    "Andhra Pradesh": "appsc", "Arunachal Pradesh": "", "Assam": "apsc",
+    "Bihar": "patna|bpsc|bssc|btsc", "Chhattisgarh": "cgpsc", "Goa": "",
+    "Gujarat": "gpsc|gsssb", "Haryana": "hssc|hpsc", "Himachal Pradesh": "hppsc",
+    "Jharkhand": "jpsc|jssc", "Karnataka": "kpsc", "Kerala": "",
+    "Madhya Pradesh": "mppsc|mpesb", "Maharashtra": "mpsc", "Manipur": "",
+    "Meghalaya": "", "Mizoram": "", "Nagaland": "", "Odisha": "opsc|ossc",
+    "Punjab": "ppsc|pspcl|psssb", "Rajasthan": "rpsc|rssb|rsmssb", "Sikkim": "",
+    "Tamil Nadu": "tnpsc", "Telangana": "tspsc", "Tripura": "",
+    "Uttar Pradesh": "up police|uppsc|upsssc", "Uttarakhand": "ukpsc|uksssc",
+    "West Bengal": "wbpsc", "Delhi": "dsssb", "Jammu and Kashmir": "jkssb|jkpsc",
+    "Ladakh": "", "Chandigarh": "", "Puducherry": "",
+}
 
 
-def rank(db, hits, profile, born=None):
+def mentions(state, text):
+    pattern = state.lower()
+    if STATES[state]:
+        pattern += "|" + STATES[state]
+    return bool(re.search(r"\b(?:" + pattern + r")\b", text))
+
+
+def parse_place(text):
+    """'Bihar' or 'Patna, Bihar' -> (city, state). None if the state is unknown."""
+    parts = [" ".join(x.split()) for x in text.split(",")]
+    state = next((s for s in STATES if s.lower() == parts[-1].lower()), None)
+    city = parts[0].title() if len(parts) == 2 else ""
+    if not state or len(parts) > 2 or (city and not re.fullmatch(r"[A-Za-z .-]{2,30}", city)):
+        return None
+    return city, state
+
+
+def area(job, place):
+    """0 own city, 1 own state, 2 open or unknown, 3 another state."""
+    if not place:
+        return 2
+    city, state = place
+    text = f"{job.title} {job.employer} {job.location}".lower()
+    if city and re.search(r"\b" + re.escape(city.lower()) + r"\b", text):
+        return 0
+    if mentions(state, text):
+        return 1
+    return 3 if any(mentions(other, text) for other in STATES) else 2
+
+
+def area_line(job, place):
+    if not place or job.kind != "job":
+        return []
+    rank_ = area(job, place)
+    if rank_ < 2:
+        return ["📍 Aapke " + ("shehar" if rank_ == 0 else "state") + " ki job hai"]
+    if rank_ == 3:
+        return ["📍 Doosre state ki job hai, domicile rules dekh lijiye"]
+    return []
+
+
+def documents(job, saved=None):
+    """A preparation checklist. The official notification is the real list."""
+    facts = {**(saved or {}), **job.fields, **(job.sections or {})}
+    need = v.normalize(f"{job.title} {facts.get('Qualifications') or facts.get('Education') or ''}")
+    need = re.sub(r"\bb (com|sc|tech|a|ed|ca|ba)\b", r"b\1", need)
+    found = {code for code, pattern in STUDIES.items() if has(pattern, need)}
+    items = [
+        "Passport size photo aur signature (notification wale size mein)",
+        "Aadhaar ya koi aur photo ID",
+        "10th certificate (date of birth ke liye)",
+    ]
+    if "twelve" in found:
+        items.append("12th marksheet aur certificate")
+    if "iti" in found:
+        items.append("ITI / NCVT certificate")
+    if "dip" in found:
+        items.append("Diploma marksheet aur certificate")
+    if found & GRADS or has(GENERAL, need):
+        items.append("Graduation marksheet aur degree")
+    if found & {"mba", "mca", "master", "phd"}:
+        items.append("Post graduation marksheet aur degree")
+    items += [
+        "Category certificate (SC, ST, BC, EBC, EWS), agar laagu ho",
+        "Domicile / residence certificate, agar maanga gaya ho",
+        "Experience certificate, agar maanga gaya ho",
+    ]
+    return (
+        "📄 Documents taiyaar rakhiye\n\n"
+        + "\n".join("• " + item for item in items)
+        + "\n\nYeh aam checklist hai. Sahi list official notification mein hi milegi."
+    )
+
+
+def get_place(db, bot, uid):
+    return db.execute(
+        "SELECT city,state FROM job_place WHERE bot=? AND uid=?", (bot, uid)
+    ).fetchone()
+
+
+def save_place(db, bot, uid, place):
+    with db:
+        db.execute("INSERT OR REPLACE INTO job_place VALUES(?,?,?,?)", (bot, uid, *place))
+
+
+def rank(db, hits, profile, born=None, place=None):
     if not profile or not profile[0] or not hits:
-        return sorted(hits, key=lambda j: (stage(j), not bihar(j))), ()
+        return sorted(hits, key=stage), ()
     # Read already-fetched qualifications without reusing a cached application URL.
     cached = {}
     saved = {}
@@ -589,7 +720,7 @@ def rank(db, hits, profile, born=None):
             bool(job.reference_date),
             bool(job.cached),
             misfit,
-            not bihar(job),
+            area(job, place),
             -points,
         )
         ranked.append((key, job, reason))

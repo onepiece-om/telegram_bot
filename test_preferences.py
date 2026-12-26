@@ -214,7 +214,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
         self.assertIn("15-08-2000", p["text"])
         self.assertIsNotNone(prefs.get_dob(self.db, 22, 15))
 
-    async def test_bihar_first_and_misfits_last(self):
+    async def test_location_first_and_misfits_last(self):
         from datetime import timedelta
 
         end = v.today() + timedelta(5)
@@ -230,10 +230,39 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             job("UP Police SI", "Graduate"),
             job("BPSC AEDO", "Graduate"),
         ]
-        ranked, _ = prefs.rank(self.db, jobs, ("fresh", "any", "com"))
+        place = prefs.parse_place("patna, bihar")
+        self.assertEqual(place, ("Patna", "Bihar"))
+        self.assertIsNone(prefs.parse_place("Narnia"))
+        ranked, _ = prefs.rank(self.db, jobs, ("fresh", "any", "com"), None, place)
+        self.assertIn("state ki job", prefs.area_line(jobs[2], place)[0])
         self.assertEqual(
             [j.title for j in ranked], ["BPSC AEDO", "UP Police SI", "Apprentice"]
         )
+
+    async def test_location_typed_and_deleted(self):
+        prefs.save(self.db, 22, 15, ("fresh", "tech", "com"))
+        _, p = await self.c.message("/jobprofile")
+        p = await self.select(p, "📍 Location")
+        _, p = await self.c.message("Patna, Bihar")
+        self.assertIn("Patna, Bihar", p["text"])
+        prefs.save(self.db, 22, 15, None)
+        self.assertIsNone(prefs.get_place(self.db, 22, 15))
+
+    async def test_documents_checklist(self):
+        job = v.Job(
+            "Board", "Officer", govt=True, detail_url="x",
+            sections={"Qualifications": "A graduate degree"},
+        )
+        self.assertIn("Graduation", prefs.documents(job))
+        self.assertNotIn("ITI", prefs.documents(job))
+        with patch.object(v, "search", return_value=([v.Job("A", "Clerk")], [], 1)):
+            prefs.save(self.db, 22, 15, (None, None, None))
+            _, p = await self.c.tap("browse:allprivate")
+            p = await self.select(p, "1")
+            p = await self.select(p, "Documents")
+            self.assertIn("official notification", p["text"])
+            p = await self.select(p, "Job details")
+            self.assertIn("Clerk", p["text"])
 
     async def test_search_notice_unchanged(self):
         with patch.object(ju, "sync", return_value=0):
