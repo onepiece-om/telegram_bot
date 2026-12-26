@@ -1,0 +1,167 @@
+"""Owner-only downloader for a topic in the private support group: /dl LINK."""
+
+import asyncio
+import ipaddress
+import logging
+import os
+import re
+import shutil
+import socket
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
+
+import aiohttp
+from telegram.error import TelegramError
+
+import reels
+
+LOG = logging.getLogger(__name__)
+# A local Bot API server accepts files up to 2000 MB, the public one only 50 MB.
+LOCAL = bool(os.environ.get("BOT_API_URL"))
+LIMIT = (1900 if LOCAL else 49) * 1024 * 1024
+TIMEOUT = 3600 if LOCAL else 600
+FOLDER = os.environ.get("DOWNLOAD_DIR") or None  # must be shared with the local server
+BUSY = asyncio.Lock()
+
+
+class TooBig(Exception):
+    pass
+
+
+async def public(url):
+    """Only http(s) links whose host resolves to public addresses."""
+    try:
+        u = urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username:
+            return False
+        found = await asyncio.get_running_loop().getaddrinfo(
+            u.hostname, u.port or 443, type=socket.SOCK_STREAM
+        )
+        return bool(found) and all(
+            ipaddress.ip_address(x[4][0].split("%")[0]).is_global for x in found
+        )
+    except (ValueError, OSError):
+        return False
+
+
+async def direct(session, url, folder):
+    """Save a plain file link. Returns None for a web page."""
+    for _ in range(5):
+        if not await public(url):
+            raise ValueError("blocked address")
+        async with session.get(
+            url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=TIMEOUT)
+        ) as r:
+            if r.status in (301, 302, 303, 307, 308):
+                url = urljoin(url, r.headers.get("Location", ""))
+                continue
+            if r.status != 200 or r.content_type in ("text/html", "application/xhtml+xml"):
+                return None
+            if (r.content_length or 0) > LIMIT:
+                raise TooBig
+            name = (r.content_disposition and r.content_disposition.filename) or unquote(
+                urlsplit(url).path.rsplit("/", 1)[-1]
+            )
+            name = re.sub(r"[^\w .()-]", "_", name).strip(" .")[-100:] or "download"
+            path = Path(folder) / name
+            size = 0
+            with path.open("wb") as f:
+                async for chunk in r.content.iter_chunked(65536):
+                    size += len(chunk)
+                    if size > LIMIT:
+                        raise TooBig
+                    f.write(chunk)
+            return path
+    raise ValueError("too many redirects")
+
+
+async def media(url, folder):
+    """Video or audio from a web page, using yt-dlp without the bot's secrets."""
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "yt_dlp",
+        "--ignore-config", "--no-playlist", "--no-progress",
+        "--max-filesize", str(LIMIT),
+        "-S", "res:480,ext",
+        "--paths", folder, "-o", "%(title).80B.%(ext)s",
+        "--", url,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            _, err = await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    if proc.returncode:
+        LOG.warning("yt-dlp: %s", err.decode("utf-8", "replace")[-300:])
+        raise ValueError("unsupported")
+    files = [p for p in Path(folder).iterdir() if p.suffix not in (".part", ".ytdl")]
+    if not files:
+        raise TooBig
+    return max(files, key=lambda p: p.stat().st_size)
+
+
+async def upload(ctx, chat, topic, path):
+    options = dict(chat_id=chat, filename=path.name, read_timeout=TIMEOUT,
+                   write_timeout=TIMEOUT, **topic)
+    if LOCAL:
+        # The local server reads the file from disk, so it is never held in memory.
+        os.chmod(path.parent, 0o755)
+        os.chmod(path, 0o644)
+        await ctx.bot.send_document(document=path, **options)
+    else:
+        with path.open("rb") as f:
+            await ctx.bot.send_document(document=f, **options)
+
+
+async def job(ctx, chat, topic, url):
+    async def say(text):
+        await ctx.bot.send_message(chat_id=chat, text=text, **topic)
+
+    async with BUSY:
+        try:
+            if FOLDER:
+                os.makedirs(FOLDER, exist_ok=True)
+            if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * LIMIT:
+                await say("Not enough free disk space on the server.")
+                return
+            with tempfile.TemporaryDirectory(dir=FOLDER) as folder:
+                path = await direct(ctx.bot_data["session"], url, folder)
+                if path is None:
+                    path = await media(url, folder)
+                if path.stat().st_size > LIMIT:
+                    raise TooBig
+                await upload(ctx, chat, topic, path)
+        except TooBig:
+            await say(f"File is over the {LIMIT // 1048576} MB limit.")
+        except TelegramError:
+            await say("Downloaded, but the upload to Telegram failed.")
+        except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
+            LOG.warning("Download failed (%s)", type(err).__name__)
+            await say("Could not download this link.")
+
+
+async def start(update, ctx):
+    if not reels.allowed(update, ctx):
+        return
+    msg = update.effective_message
+    topic = {"message_thread_id": msg.message_thread_id}
+    parts = msg.text.split()
+    if len(parts) != 2:
+        text = "Use: /dl https://..."
+    elif not await public(parts[1]):
+        text = "That link is not a public web address."
+    elif BUSY.locked():
+        text = "One download is already running. Try again when it finishes."
+    else:
+        text = "Downloading…"
+    await ctx.bot.send_message(chat_id=update.effective_chat.id, text=text, **topic)
+    if text == "Downloading…":
+        # Runs in the background so other users are not kept waiting.
+        ctx.application.create_task(job(ctx, update.effective_chat.id, topic, parts[1]))

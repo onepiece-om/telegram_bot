@@ -34,6 +34,7 @@ from telegram.ext import (
 import alerts
 import channel
 import display
+import download
 import hub
 import job_ui
 import job_profile as prefs
@@ -858,6 +859,9 @@ def build(token, request=None):
     builder = Application.builder().token(token).post_init(start).post_shutdown(stop)
     if request:
         builder.request(request).get_updates_request(request)
+    elif server := os.getenv("BOT_API_URL", "").rstrip("/"):
+        builder.base_url(server + "/bot").base_file_url(server + "/file/bot")
+        builder.local_mode(True)
     app = builder.build()
     app.bot_data["enable_refresh"] = request is None
     app.add_handler(
@@ -915,6 +919,9 @@ def build(token, request=None):
         CommandHandler("reels", reels.show, filters=filters.UpdateType.MESSAGE)
     )
     app.add_handler(CallbackQueryHandler(reels.callback, pattern=r"^reel:"))
+    app.add_handler(
+        CommandHandler("dl", download.start, filters=filters.UpdateType.MESSAGE)
+    )
     for name, handler in (("announce", alerts.announce), ("alerts", alerts.toggle)):
         app.add_handler(
             CommandHandler(name, handler, filters=filters.UpdateType.MESSAGE)
