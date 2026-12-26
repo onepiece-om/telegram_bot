@@ -552,28 +552,46 @@ def checks(job, profile, born, saved=None):
     return lines
 
 
-def rank(db, hits, profile):
+def bihar(job):
+    text = f"{job.title} {job.employer} {job.location}"
+    return bool(re.search(r"\b(bihar|patna|bpsc|bssc|btsc)\b", text, re.I))
+
+
+def rank(db, hits, profile, born=None):
     if not profile or not profile[0] or not hits:
-        return sorted(hits, key=stage), ()
+        return sorted(hits, key=lambda j: (stage(j), not bihar(j))), ()
     # Read already-fetched qualifications without reusing a cached application URL.
     cached = {}
+    saved = {}
     urls = {row.detail_url for row in hits if row.detail_url and not row.sections}
     if urls:
         wanted = list(urls)
         for start in range(0, len(wanted), 400):
             batch = wanted[start : start + 400]
             placeholders = ",".join("?" for _ in batch)
-            for url, raw in db.execute(
-                f"SELECT url,facts FROM fb_job_details WHERE seen>=? AND url IN ({placeholders})",
-                (time.time() - 86400, *batch),
+            for url, raw, seen in db.execute(
+                f"SELECT url,facts,seen FROM fb_job_details WHERE url IN ({placeholders})",
+                batch,
             ):
-                cached[url] = json.loads(raw).get("Qualifications", "")
+                saved[url] = json.loads(raw)
+                if seen >= time.time() - 86400:
+                    cached[url] = saved[url].get("Qualifications", "")
     ranked = []
     for job in hits:
         q = (job.sections or {}).get("Qualifications") or cached.get(job.detail_url, "")
         points, reason = score(job, profile, q)
-        ranked.append(
-            ((stage(job), bool(job.reference_date), bool(job.cached), -points), job, reason)
+        misfit = any(
+            line.startswith(("❌", "⚠️"))
+            for line in checks(job, profile, born, saved.get(job.detail_url))
         )
+        key = (
+            stage(job),
+            bool(job.reference_date),
+            bool(job.cached),
+            misfit,
+            not bihar(job),
+            -points,
+        )
+        ranked.append((key, job, reason))
     ranked.sort(key=lambda rec: rec[0])
     return [r[1] for r in ranked], tuple(r[2] for r in ranked)

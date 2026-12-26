@@ -600,7 +600,12 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
     hits, missing, total = ju.augment(db, mode, query, hits, missing, total)
     reasons = ()
     if mode not in ju.TYPES and prefs.valid(update):
-        hits, reasons = prefs.rank(db, hits, prefs.get(update, ctx))
+        hits, reasons = prefs.rank(
+            db,
+            hits,
+            prefs.get(update, ctx),
+            prefs.get_dob(db, ctx.bot.id, update.effective_user.id),
+        )
     res = register(update, ctx, mode, query, hits, missing, total)
     res.reasons = reasons
     if mode not in ju.TYPES and prefs.valid(update):

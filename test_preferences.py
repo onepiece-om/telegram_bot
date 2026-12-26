@@ -214,6 +214,27 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
         self.assertIn("15-08-2000", p["text"])
         self.assertIsNotNone(prefs.get_dob(self.db, 22, 15))
 
+    async def test_bihar_first_and_misfits_last(self):
+        from datetime import timedelta
+
+        end = v.today() + timedelta(5)
+
+        def job(title, need):
+            return v.Job(
+                "Board", title, govt=True, end=end, detail_url=title,
+                sections={"Qualifications": need},
+            )
+
+        jobs = [
+            job("Apprentice", "ITI"),
+            job("UP Police SI", "Graduate"),
+            job("BPSC AEDO", "Graduate"),
+        ]
+        ranked, _ = prefs.rank(self.db, jobs, ("fresh", "any", "com"))
+        self.assertEqual(
+            [j.title for j in ranked], ["BPSC AEDO", "UP Police SI", "Apprentice"]
+        )
+
     async def test_search_notice_unchanged(self):
         with patch.object(ju, "sync", return_value=0):
             _, p = await self.c.tap("browse:admit")
