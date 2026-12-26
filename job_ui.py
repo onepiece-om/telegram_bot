@@ -210,9 +210,9 @@ class Results:
         lines = [f"{NAMES[self.mode]} · {query}"]
         if self.reasons:
             lines.append(
-                "★ Profile matches first · Check eligibility in the notice."
+                "Active aur profile match pehle · Eligibility notice mein check karein."
                 if any(self.reasons)
-                else "No profile matches found. Showing all results."
+                else "No profile matches found. Active jobs pehle."
             )
         combined = self.mode in v.SCOPE and v.topic(self.query)
         if combined:
@@ -230,8 +230,8 @@ class Results:
                 j = self.hits[i]
                 label = f"{i + 1}. {r.short(display(j.title), 78)}"
                 tags = [j.employer, r.short(j.location, 52)]
-                if self.reasons and self.reasons[i]:
-                    tags.insert(0, "★ " + self.reasons[i])
+                if prefs.stage(j) == 0:
+                    tags.insert(0, "🟢 Active")
                 if j.fields.get("Total posts"):
                     tags.append(display(j.fields["Total posts"]) + " posts")
                 if j.reference_date:
@@ -260,6 +260,8 @@ class Results:
                         else "Notice only"
                     )
                 lines.extend(["", label, display(" · ".join(t for t in tags if t))])
+                if self.reasons and prefs.is_opening(j):
+                    lines.append(prefs.verdict(self.reasons[i]))
                 choices.append(self.button(str(i + 1), "open", i))
             rows.append(choices)
             nav = []
@@ -299,8 +301,6 @@ class Results:
         )
         if self.mode in v.SCOPE and not combined:
             rows.append([self.button("Search Sarkari Result", "sr")])
-        if self.mode not in ju.TYPES:
-            rows.append([r.btn("Job profile", "jobprofile")])
         rows.append(r.back("jobs"))
         return "\n".join(lines), K(rows)
 
@@ -503,6 +503,9 @@ class Results:
             body = body[end:].strip()
         pieces.append(body)
         part = max(0, min(len(pieces) - 1, part))
+        if self.reasons and prefs.is_opening(j):
+            heading.append(prefs.verdict(self.reasons[i]))
+            heading.append("Ye profile match hai, eligibility confirm nahi.")
         rows = []
         if len(pieces) > 1:
             nav = []

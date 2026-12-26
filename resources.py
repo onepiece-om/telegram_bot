@@ -98,7 +98,6 @@ def govt_menu(scope):
     return label + "\nExam ya post bhejein, ya list chunein.", K(
         rows[scope]
         + [
-            [btn("Job profile", "jobprofile")],
             back("jobs" if scope == "govt" else "govt"),
         ]
     )
@@ -110,7 +109,6 @@ def private_menu():
             [browse("All private listings", "allprivate")],
             [browse("Fresher", "fresher"), browse("Work from home", "remote")],
             [browse("Internships", "intern")],
-            [btn("Job profile", "jobprofile")],
             back("jobs"),
         ]
     )

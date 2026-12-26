@@ -202,6 +202,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             p = await self.select(p, "Refresh")
             self.assertIn("1. Software Engineer", p["text"])
             old = self.c.job_button(p, "Next")
-            await self.select(p, "Job profile", "Delete", "Haan")
+            _, p = await self.c.message("/jobprofile")
+            await self.select(p, "Delete", "Haan")
             _, gone = await self.c.tap(old)
             self.assertIn("expired", gone["text"])

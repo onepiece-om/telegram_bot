@@ -368,9 +368,33 @@ def score(job, profile, qualification=""):
     return points, " + ".join(reasons)
 
 
+def stage(job):
+    """0 = open now, 1 = not confirmed or upcoming, 2 = notice or saved copy."""
+    if job.kind != "job" or job.cached or job.reference_date:
+        return 2
+    if job.upcoming or (job.start and job.start > v.today()):
+        return 1
+    if (job.end and job.end >= v.today()) or job.can_apply():
+        return 0
+    return 1 if job.detail_url else 2
+
+
+def is_opening(job):
+    """False for plain notices, which nobody can apply to."""
+    return job.kind == "job" and bool(
+        not job.govt or job.detail_url or job.end or job.can_apply()
+    )
+
+
+def verdict(reason):
+    if reason:
+        return "\u2705 Aapke liye ho sakti hai \u00b7 " + reason + " match"
+    return "\u2796 Aapki profile se match nahi"
+
+
 def rank(db, hits, profile):
     if not profile or not profile[0] or not hits:
-        return hits, ()
+        return sorted(hits, key=stage), ()
     # Read already-fetched qualifications without reusing a cached application URL.
     cached = {}
     urls = {row.detail_url for row in hits if row.detail_url and not row.sections}
@@ -389,7 +413,7 @@ def rank(db, hits, profile):
         q = (job.sections or {}).get("Qualifications") or cached.get(job.detail_url, "")
         points, reason = score(job, profile, q)
         ranked.append(
-            ((bool(job.reference_date), bool(job.cached), -points), job, reason)
+            ((stage(job), bool(job.reference_date), bool(job.cached), -points), job, reason)
         )
     ranked.sort(key=lambda rec: rec[0])
     return [r[1] for r in ranked], tuple(r[2] for r in ranked)
