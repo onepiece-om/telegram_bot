@@ -34,6 +34,52 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
             await download.start(SimpleNamespace(), ctx)
         ctx.bot.send_message.assert_not_called()
 
+    async def test_link_found_in_pasted_text(self):
+        async def public(url):
+            return True
+
+        for text in (
+            "/dl https://example.com/a?b=1==\n\nLogin page",
+            "/dl look at this: https://example.com/a?b=1==.",
+            "/dl\nhttps://example.com/a?b=1== https://example.com/second",
+        ):
+            made = []
+            ctx = SimpleNamespace(
+                bot=SimpleNamespace(send_message=AsyncMock()),
+                application=SimpleNamespace(create_task=made.append),
+            )
+            ctx.bot_data = {"db": sqlite3.connect(":memory:")}
+            update = SimpleNamespace(
+                effective_message=SimpleNamespace(text=text, message_thread_id=1),
+                effective_chat=SimpleNamespace(id=-100),
+            )
+            with patch.object(download.reels, "allowed", return_value=True), \
+                 patch.object(download, "public", public), \
+                 patch.object(download, "job", lambda c, chat, topic, url: url):
+                await download.start(update, ctx)
+            self.assertEqual(made, ["https://example.com/a?b=1=="], text)
+
+    async def test_pasted_link_only_in_download_topic(self):
+        db = sqlite3.connect(":memory:")
+        download.remember(db, -100, 5)
+        ctx = SimpleNamespace(bot_data={"db": db})
+
+        def update(text, topic):
+            return SimpleNamespace(
+                effective_message=SimpleNamespace(text=text, message_thread_id=topic),
+                effective_chat=SimpleNamespace(id=-100),
+            )
+
+        with patch.object(download.reels, "allowed", return_value=True), \
+             patch.object(download, "start", AsyncMock()) as start:
+            await download.pasted(update("https://example.com/a", 6), ctx)
+            await download.pasted(update("https://example.com/a", None), ctx)
+            await download.pasted(update("hello", 5), ctx)
+            start.assert_not_called()
+            with self.assertRaises(download.ApplicationHandlerStop):
+                await download.pasted(update("look https://example.com/a", 5), ctx)
+            start.assert_awaited_once()
+
     async def test_redirect_to_private_address_blocked(self):
         class Reply:
             status = 302

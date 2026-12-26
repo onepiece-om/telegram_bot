@@ -1,4 +1,7 @@
-"""Owner-only downloader for a topic in the private support group: /dl LINK."""
+"""Owner-only downloader for a topic in the private support group.
+
+Send /dl LINK once in a topic; after that a pasted link is enough there.
+"""
 
 import asyncio
 import ipaddress
@@ -15,6 +18,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
 from telegram.error import BadRequest, TelegramError
+from telegram.ext import ApplicationHandlerStop
 
 import reels
 
@@ -27,6 +31,7 @@ FOLDER = os.environ.get("DOWNLOAD_DIR") or None  # must be shared with the local
 BUSY = asyncio.Lock()
 KEEP = 600  # The file is removed from the Telegram topic after 10 minutes.
 PREFIX = "findbuddy-dl-"
+LINK = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
 class TooBig(Exception):
@@ -155,6 +160,29 @@ async def expire(bot, db):
             db.execute("DELETE FROM dl_expire WHERE rowid=?", (row,))
 
 
+def first_link(text):
+    found = LINK.search(text)
+    return found.group(0).rstrip(".,;:!?") if found else ""
+
+
+def topics(db):
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS dl_topic(chat INTEGER PRIMARY KEY, topic INTEGER)")
+
+
+def remember(db, chat, topic):
+    """The topic where /dl was last used accepts pasted links."""
+    topics(db)
+    with db:
+        db.execute("INSERT OR REPLACE INTO dl_topic VALUES(?,?)", (chat, topic))
+
+
+def is_download_topic(db, chat, topic):
+    topics(db)
+    row = db.execute("SELECT topic FROM dl_topic WHERE chat=?", (chat,)).fetchone()
+    return topic is not None and row is not None and row[0] == topic
+
+
 def clean_leftovers():
     """A restart in the middle of a job can leave its folder behind."""
     for path in Path(FOLDER or tempfile.gettempdir()).glob(PREFIX + "*"):
@@ -205,10 +233,13 @@ async def start(update, ctx):
         return
     msg = update.effective_message
     topic = {"message_thread_id": msg.message_thread_id}
-    parts = msg.text.split()
-    if len(parts) != 2:
+    if msg.text.startswith("/") and msg.message_thread_id is not None:
+        remember(ctx.bot_data["db"], update.effective_chat.id, msg.message_thread_id)
+    # Take the first link and ignore any other text pasted with it.
+    url = first_link(msg.text)
+    if not url:
         text = "Use: /dl https://..."
-    elif not await public(parts[1]):
+    elif not await public(url):
         text = "That link is not a public web address."
     elif BUSY.locked():
         text = "One download is already running. Try again when it finishes."
@@ -217,4 +248,17 @@ async def start(update, ctx):
     await ctx.bot.send_message(chat_id=update.effective_chat.id, text=text, **topic)
     if text == "Downloading…":
         # Runs in the background so other users are not kept waiting.
-        ctx.application.create_task(job(ctx, update.effective_chat.id, topic, parts[1]))
+        ctx.application.create_task(job(ctx, update.effective_chat.id, topic, url))
+
+
+async def pasted(update, ctx):
+    """A link without /dl, only in the download topic."""
+    msg = update.effective_message
+    if not first_link(msg.text) or not is_download_topic(
+        ctx.bot_data["db"], update.effective_chat.id, msg.message_thread_id
+    ):
+        return
+    if not reels.allowed(update, ctx):
+        return
+    await start(update, ctx)
+    raise ApplicationHandlerStop  # Keep other handlers away from this link.

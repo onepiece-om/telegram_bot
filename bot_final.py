@@ -878,6 +878,17 @@ def build(token, request=None):
         ),
         group=-3,
     )
+    # Runs before the support handlers so a pasted link reaches the downloader.
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE
+            & filters.ChatType.GROUPS
+            & filters.TEXT
+            & ~filters.COMMAND,
+            download.pasted,
+        ),
+        group=-5,
+    )
     app.add_handler(CallbackQueryHandler(visitors.observe), group=-3)
     app.add_handler(
         MessageHandler(
