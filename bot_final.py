@@ -31,6 +31,7 @@ from telegram.ext import (
     filters,
 )
 
+import alerts
 import channel
 import display
 import hub
@@ -39,6 +40,7 @@ import job_profile as prefs
 import job_updates
 import link_payments
 import random_chat
+import reels
 import sources as src
 import support
 import visitors
@@ -342,6 +344,7 @@ async def command(update, ctx):
         await update.message.reply_text(HELP, reply_markup=hub.home()[1])
     elif name == "privacy":
         await update.message.reply_text(
+            "Alerts save your ID to send new jobs and bot updates. Use /alerts to turn them off.\n"
             "Random Chat · 10+ where eligible. Ages are self-reported and unverified.\n"
             "Ages 10–17 · You match only with people who also enter 10–17. Your match sees a generated nickname and the optional gender and city you confirm. You can hide either. Your exact age is hidden. City names are checked offline using GeoNames data. Filtered text only. No media, links or Stars purchases for links. Never share contact details. Use /block or /report if unsafe.\n"
             "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
@@ -768,13 +771,19 @@ async def start(app):
     app.bot_data["feed_cache"] = {}
     room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
     room.task = asyncio.create_task(room.housekeeping())
+    alerts.setup(app.bot_data["db"])
+    if app.bot_data.get("enable_refresh"):
+        app.bot_data["alert_task"] = asyncio.create_task(alerts.worker(app))
     app.bot_data["session"] = aiohttp.ClientSession()
     if app.bot_data.get("enable_refresh"):
         app.bot_data["refresh_job"] = asyncio.create_task(
             job_updates.loop(app.bot_data)
         )
     try:
-        await app.bot.set_my_commands([BotCommand(k, v) for k, v in COMMANDS.items()])
+        await app.bot.set_my_commands(
+            [BotCommand(k, v) for k, v in COMMANDS.items()]
+            + [BotCommand("alerts", "Alerts on/off")]
+        )
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except TelegramError:
         logging.getLogger(__name__).warning("Could not update the Telegram menu.")
@@ -798,6 +807,9 @@ async def stop(app):
     if visitor_task := app.bot_data.get("visitor_task"):
         visitor_task.cancel()
         await asyncio.gather(visitor_task, return_exceptions=True)
+    if alert_task := app.bot_data.get("alert_task"):
+        alert_task.cancel()
+        await asyncio.gather(alert_task, return_exceptions=True)
     if refresh := app.bot_data.get("refresh_job"):
         refresh.cancel()
         await asyncio.gather(refresh, return_exceptions=True)
@@ -860,6 +872,13 @@ def build(token, request=None):
     app.add_handler(CallbackQueryHandler(visitors.observe), group=-3)
     app.add_handler(
         MessageHandler(
+            filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, alerts.touch
+        ),
+        group=-4,
+    )
+    app.add_handler(CallbackQueryHandler(alerts.touch), group=-4)
+    app.add_handler(
+        MessageHandler(
             filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE, support.handle
         ),
         group=-2,
@@ -892,6 +911,15 @@ def build(token, request=None):
             [*COMMANDS, *ALIASES, "remove"], command, filters=filters.UpdateType.MESSAGE
         )
     )
+    app.add_handler(
+        CommandHandler("reels", reels.show, filters=filters.UpdateType.MESSAGE)
+    )
+    app.add_handler(CallbackQueryHandler(reels.callback, pattern=r"^reel:"))
+    for name, handler in (("announce", alerts.announce), ("alerts", alerts.toggle)):
+        app.add_handler(
+            CommandHandler(name, handler, filters=filters.UpdateType.MESSAGE)
+        )
+    app.add_handler(CallbackQueryHandler(alerts.toggle, pattern=r"^alert:off$"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(InlineQueryHandler(on_inline))
     app.add_handler(

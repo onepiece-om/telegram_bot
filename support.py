@@ -192,6 +192,16 @@ async def group(update, ctx):
         or msg.via_bot
     ):
         raise ApplicationHandlerStop
+    # Let the owner use a few public commands inside the bound support group.
+    head, _, target = (text.split() or [""])[0].lower().partition("@")
+    if (
+        not setup
+        # Only in a separate topic; the main topic stays for complaints.
+        and getattr(msg, "is_topic_message", False)
+        and head in ("/videos", "/menu", "/help", "/reels")
+        and target in ("", ctx.bot.username.lower())
+    ):
+        return
     db = ctx.bot_data["db"]
     if setup:
         if await private_pair(ctx, chat):
