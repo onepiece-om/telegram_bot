@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -7,6 +8,18 @@ import download
 
 
 class DownloadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_file_deleted_only_when_due(self):
+        db = sqlite3.connect(":memory:")
+        bot = SimpleNamespace(delete_message=AsyncMock())
+        download.expire_later(db, -100, 7)
+        await download.expire(bot, db)
+        bot.delete_message.assert_not_called()
+        with db:
+            db.execute("UPDATE dl_expire SET due=0")
+        await download.expire(bot, db)
+        bot.delete_message.assert_awaited_once_with(chat_id=-100, message_id=7)
+        self.assertEqual(db.execute("SELECT count(*) FROM dl_expire").fetchone()[0], 0)
+
     async def test_private_addresses_blocked(self):
         for url in (
             "http://127.0.0.1/", "http://169.254.169.254/opc/v2/", "http://10.0.0.1/a",

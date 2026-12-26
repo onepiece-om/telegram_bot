@@ -9,11 +9,12 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 
 import reels
 
@@ -24,6 +25,8 @@ LIMIT = (1900 if LOCAL else 49) * 1024 * 1024
 TIMEOUT = 3600 if LOCAL else 600
 FOLDER = os.environ.get("DOWNLOAD_DIR") or None  # must be shared with the local server
 BUSY = asyncio.Lock()
+KEEP = 600  # The file is removed from the Telegram topic after 10 minutes.
+PREFIX = "findbuddy-dl-"
 
 
 class TooBig(Exception):
@@ -114,10 +117,58 @@ async def upload(ctx, chat, topic, path):
         # The local server reads the file from disk, so it is never held in memory.
         os.chmod(path.parent, 0o755)
         os.chmod(path, 0o644)
-        await ctx.bot.send_document(document=path, **options)
+        return await ctx.bot.send_document(document=path, **options)
     else:
         with path.open("rb") as f:
-            await ctx.bot.send_document(document=f, **options)
+            return await ctx.bot.send_document(document=f, **options)
+
+
+def table(db):
+    with db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS dl_expire(chat INTEGER, mid INTEGER, due INTEGER)"
+        )
+
+
+def expire_later(db, chat, mid):
+    table(db)
+    with db:
+        db.execute(
+            "INSERT INTO dl_expire VALUES(?,?,?)", (chat, mid, int(time.time()) + KEEP)
+        )
+
+
+async def expire(bot, db):
+    """Delete sent files that are due. Network errors are retried next round."""
+    table(db)
+    rows = db.execute(
+        "SELECT rowid,chat,mid FROM dl_expire WHERE due<=?", (int(time.time()),)
+    ).fetchall()
+    for row, chat, mid in rows:
+        try:
+            await bot.delete_message(chat_id=chat, message_id=mid)
+        except BadRequest:
+            pass  # Already deleted, or too old to delete.
+        except TelegramError:
+            continue
+        with db:
+            db.execute("DELETE FROM dl_expire WHERE rowid=?", (row,))
+
+
+def clean_leftovers():
+    """A restart in the middle of a job can leave its folder behind."""
+    for path in Path(FOLDER or tempfile.gettempdir()).glob(PREFIX + "*"):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+async def worker(app):
+    clean_leftovers()
+    while True:
+        try:
+            await expire(app.bot, app.bot_data["db"])
+        except Exception as err:  # noqa: BLE001
+            LOG.warning("File cleanup failed (%s)", type(err).__name__)
+        await asyncio.sleep(30)
 
 
 async def job(ctx, chat, topic, url):
@@ -131,13 +182,15 @@ async def job(ctx, chat, topic, url):
             if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * LIMIT:
                 await say("Not enough free disk space on the server.")
                 return
-            with tempfile.TemporaryDirectory(dir=FOLDER) as folder:
+            with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
                 path = await direct(ctx.bot_data["session"], url, folder)
                 if path is None:
                     path = await media(url, folder)
                 if path.stat().st_size > LIMIT:
                     raise TooBig
-                await upload(ctx, chat, topic, path)
+                sent = await upload(ctx, chat, topic, path)
+                expire_later(ctx.bot_data["db"], chat, sent.message_id)
+                await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
         except TooBig:
             await say(f"File is over the {LIMIT // 1048576} MB limit.")
         except TelegramError:

@@ -777,6 +777,8 @@ async def start(app):
         app.bot_data["alert_task"] = asyncio.create_task(alerts.worker(app))
     app.bot_data["session"] = aiohttp.ClientSession()
     if app.bot_data.get("enable_refresh"):
+        app.bot_data["dl_task"] = asyncio.create_task(download.worker(app))
+    if app.bot_data.get("enable_refresh"):
         app.bot_data["refresh_job"] = asyncio.create_task(
             job_updates.loop(app.bot_data)
         )
@@ -805,6 +807,9 @@ async def start(app):
 
 
 async def stop(app):
+    if dl_task := app.bot_data.get("dl_task"):
+        dl_task.cancel()
+        await asyncio.gather(dl_task, return_exceptions=True)
     if visitor_task := app.bot_data.get("visitor_task"):
         visitor_task.cancel()
         await asyncio.gather(visitor_task, return_exceptions=True)
