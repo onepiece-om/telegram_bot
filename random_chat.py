@@ -132,6 +132,11 @@ def now():
     return time.monotonic()
 
 
+def searching_adult(p):
+    """An adult already in the queue keeps searching until matched or /exit."""
+    return p.phase == "wait" and p.age >= 18
+
+
 @dataclass
 class Entry:
     uid: int
@@ -608,7 +613,7 @@ class Room:
             and x.phase == "wait"
             and safety.compatible(p, x)
             and safety.eligible(self.db, x)
-            and now() - x.seen < WAIT
+            and (searching_adult(x) or now() - x.seen < WAIT)
             and not self.blocked(uid, x.uid)
             and not self.banned(x.uid)
             and not (prev and prev[0] == x.uid and now() - prev[2] < 90)
@@ -941,6 +946,8 @@ class Room:
                 continue
             if p.offer and p.offer.expires <= time.monotonic():
                 p.offer = None
+            if searching_adult(p):
+                continue
             if now() - p.seen >= (IDLE if p.phase == "active" else WAIT):
                 await self.leave(uid, "Chat closed due to inactivity.")
                 if p.phase == "active":

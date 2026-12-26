@@ -1847,10 +1847,11 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_wait(self):
         await self.register(16)
-        self.room.users[16].seen -= 601
+        self.room.users[16].seen -= 7200
+        await self.room.expire()
+        self.assertEqual(self.room.users[16].phase, "wait")
         await self.register(17)
-        self.assertNotIn(16, self.room.users)
-        self.assertEqual(self.room.users[17].phase, "wait")
+        self.assertEqual(self.room.users[16].peer, 17)
 
     async def test_native_messages(self):
         await self.pair()
