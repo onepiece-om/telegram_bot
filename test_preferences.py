@@ -62,7 +62,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.stored(), ("fresh", "accounts", "com"))
             self.assertIn("1. Accountant Trainee", p["text"])
             self.assertIn("2. Sales Manager", p["text"])
-            self.assertIn("Field + Education + Entry level", p["text"])
+            self.assertIn("Qualification", p["text"])
             _, p = await self.c.tap("browse:allgovt")
             self.assertIn("1. Assistant Audit Officer", p["text"])
             self.assertIn("2. Technician", p["text"])
@@ -160,7 +160,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             self.assertIn("1 match", p["text"])
             self.assertIn("Patna", p["text"])
             self.assertNotIn("Delhi", p["text"])
-            self.assertIn("Entry level", p["text"])
+            self.assertIn("Qualification", p["text"])
             self.assertNotIn("BBA", str(req.await_args_list))
             d = await self.select(p, "1")
             self.assertIn("Apply on website", str(d))
@@ -182,6 +182,37 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rich.can_apply())
         rich.cached = True
         self.assertEqual(prefs.rank(self.db, jobs, ("any", "any", "tech"))[0], jobs)
+
+    async def test_date_of_birth_and_matches(self):
+        from datetime import date
+
+        born = prefs.parse_dob("15-08-2000")
+        self.assertEqual(born, date(2000, 8, 15))
+        self.assertIsNone(prefs.parse_dob("31-02-2000"))
+        job = v.Job(
+            "Board", "Officer", govt=True, detail_url="x",
+            sections={
+                "Qualifications": "Bachelor degree in any stream",
+                "Age limit": "Minimum 21, Maximum 30 years as on 01/08/2026",
+            },
+        )
+        lines = prefs.checks(job, ("fresh", "any", "com"), born)
+        self.assertTrue(all(line.startswith("✅") for line in lines), lines)
+        old = prefs.checks(job, ("fresh", "any", "ten"), date(1980, 1, 1))
+        self.assertTrue(old[0].startswith("❌"), old)
+        self.assertIn("limit 21-30", old[1])
+        prefs.save(self.db, 22, 15, ("fresh", "any", "com"))
+        prefs.save_dob(self.db, 22, 15, born)
+        prefs.save(self.db, 22, 15, None)
+        self.assertIsNone(prefs.get_dob(self.db, 22, 15))
+
+    async def test_date_of_birth_typed_in_chat(self):
+        prefs.save(self.db, 22, 15, ("fresh", "tech", "com"))
+        _, p = await self.c.message("/jobprofile")
+        p = await self.select(p, "🎂 Date of birth")
+        _, p = await self.c.message("15-08-2000")
+        self.assertIn("15-08-2000", p["text"])
+        self.assertIsNotNone(prefs.get_dob(self.db, 22, 15))
 
     async def test_search_notice_unchanged(self):
         with patch.object(ju, "sync", return_value=0):

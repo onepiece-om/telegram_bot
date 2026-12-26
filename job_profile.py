@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import time
+from datetime import date
 
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 
@@ -124,6 +125,37 @@ def setup(db):
         db.execute("""CREATE TABLE IF NOT EXISTS job_preferences(
              bot INTEGER, uid INTEGER, status TEXT, field TEXT, edu TEXT,
              PRIMARY KEY(bot,uid))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS job_dob(
+             bot INTEGER, uid INTEGER, dob TEXT, PRIMARY KEY(bot,uid))""")
+
+
+def get_dob(db, bot, uid):
+    row = db.execute(
+        "SELECT dob FROM job_dob WHERE bot=? AND uid=?", (bot, uid)
+    ).fetchone()
+    return date.fromisoformat(row[0]) if row else None
+
+
+def save_dob(db, bot, uid, dob):
+    with db:
+        db.execute(
+            "INSERT OR REPLACE INTO job_dob VALUES(?,?,?)", (bot, uid, dob.isoformat())
+        )
+
+
+def years(born, on):
+    return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
+
+
+def parse_dob(text):
+    m = re.fullmatch(r"\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\s*", text)
+    if not m:
+        return None
+    try:
+        born = date(int(m[3]), int(m[2]), int(m[1]))
+    except ValueError:
+        return None
+    return born if 10 <= years(born, v.today()) <= 80 else None
 
 
 def get(update, ctx):
@@ -139,6 +171,8 @@ def get(update, ctx):
 
 def save(db, bot, uid, values):
     with db:
+        if values is None or not values[0]:
+            db.execute("DELETE FROM job_dob WHERE bot=? AND uid=?", (bot, uid))
         if values is None:
             db.execute("DELETE FROM job_preferences WHERE bot=? AND uid=?", (bot, uid))
         else:
@@ -170,6 +204,29 @@ def summary(values):
     )
 
 
+def dob_line(flow):
+    born = flow.get("dob")
+    return f"\nDate of birth · {born:%d-%m-%Y}" if born else ""
+
+
+async def text_input(update, ctx, flow):
+    """Typed date of birth. Returns False when no date was asked for."""
+    if flow.get("stage") != "dob":
+        return False
+    born = parse_dob(update.message.text)
+    if not born:
+        await update.message.reply_text("Date is tarah likhiye: 15-08-2000")
+        return True
+    flow["dob"] = born
+    if flow["back_to"] == "manage":
+        uid = update.effective_user.id
+        save_dob(ctx.bot_data["db"], ctx.bot.id, uid, born)
+        clear_results(ctx, uid)
+    text, kb = screen(flow, flow["back_to"])
+    await update.message.reply_text(text, reply_markup=kb)
+    return True
+
+
 def screen(flow, stage):
     token = secrets.token_hex(5)
     flow.update(stage=stage, token=token)
@@ -181,7 +238,8 @@ def screen(flow, stage):
         text = (
             "💼 Aapke liye relevant jobs pehle dikhayein?\n\n"
             "Aapki permission se FindBuddy aapka work status, field aur padhai Telegram ID ke saath save karega. "
-            "In choices se Government Jobs aur Private Jobs ka order badlega. Baaki jobs bhi dikhengi.\n\n"
+            "In choices se Government Jobs aur Private Jobs ka order badlega. Baaki jobs bhi dikhengi. "
+            "Age match ke liye date of birth aap chahein to add kar sakte hain.\n\n"
             "Profile employers, job websites ya support group ko nahi bheji jaayegi. "
             "Skip par sirf aapki Skip choice yaad rahegi. /jobprofile se kabhi bhi badlein ya delete karein."
         )
@@ -195,20 +253,36 @@ def screen(flow, stage):
         rows = [opts[i : i + 2] for i in range(0, len(opts), 2)]
         if stage != "status":
             rows.append([button("‹ Back", "back")])
+    elif stage == "dob":
+        text = (
+            "🎂 Apni date of birth likhiye, jaise 15-08-2000\n\n"
+            "Yeh aapki Telegram ID ke saath sirf age match ke liye save hogi. "
+            "Profile delete karne par yeh bhi delete ho jayegi."
+        )
+        rows = [[button("‹ Back", "back")]]
     elif stage == "review":
         text = (
             "Job profile save karein?\n\n"
             + summary(flow["answers"])
+            + dob_line(flow)
             + "\n\nMatches suggestions hain. Eligibility official notice se check karein."
         )
-        rows = [[button("Save & continue", "save")], [button("‹ Back", "back")]]
+        rows = [
+            [button("Save & continue", "save")],
+            [button("🎂 Date of birth", "dob")],
+            [button("‹ Back", "back")],
+        ]
     elif stage == "manage":
         text = (
             "💼 Job profile\n\n"
             + summary(flow["current"])
+            + dob_line(flow)
             + "\n\nYour choices apply to Government and Private jobs."
         )
-        rows = [[button("Edit profile", "edit"), button("Delete profile", "delete")]]
+        rows = [
+            [button("Edit profile", "edit"), button("Delete profile", "delete")],
+            [button("🎂 Date of birth", "dob")],
+        ]
     else:
         text = "Saved job preferences delete karein? Agli search pe dobara consent poochha jayega."
         rows = [
@@ -234,6 +308,7 @@ async def begin(update, ctx, edit, msg=None, pending=None):
         pending=pending,
         answers=[],
         current=current,
+        dob=get_dob(ctx.bot_data["db"], ctx.bot.id, update.effective_user.id),
         until=time.monotonic() + 600,
     )
     view = screen(flow, "manage" if current and current[0] else "consent")
@@ -272,7 +347,12 @@ async def handle(update, ctx, parts, edit):
         await q.answer()
         await edit(q.message, *hub.screen(flow, "jobs"))
         return
-    if stage == "manage" and action in ("edit", "delete"):
+    if stage in ("manage", "review") and action == "dob":
+        flow["back_to"] = next_stage = stage
+        next_stage = "dob"
+    elif stage == "dob" and action == "back":
+        next_stage = flow["back_to"]
+    elif stage == "manage" and action in ("edit", "delete"):
         next_stage = "consent" if action == "edit" else "confirm"
     elif (
         stage == "consent"
@@ -307,6 +387,8 @@ async def handle(update, ctx, parts, edit):
     uid = update.effective_user.id
     save(ctx.bot_data["db"], ctx.bot.id, uid, values)
     clear_results(ctx, uid)
+    if values and values[0] and flow.get("dob"):
+        save_dob(ctx.bot_data["db"], ctx.bot.id, uid, flow["dob"])
     pending = flow.get("pending")
     flow.clear()
     if pending:
@@ -386,10 +468,88 @@ def is_opening(job):
     )
 
 
-def verdict(reason):
-    if reason:
-        return "\u2705 Aapke liye ho sakti hai \u00b7 " + reason + " match"
-    return "\u2796 Aapki profile se match nahi"
+SPECIAL = {"iti", "dip", "ba", "com", "sc", "tech", "bca", "bba", "bed",
+           "mba", "mca", "master", "phd"}
+
+
+def qualification(edu, text):
+    """True or False only when the listing states it clearly, else None."""
+    text = re.sub(r"\bb (com|sc|tech|a|ed|ca|ba)\b", r"b\1", v.normalize(text))
+    found = {code for code, pattern in STUDIES.items() if has(pattern, text)}
+    general = has(GENERAL, text)
+    if edu in found:
+        return True
+    if found & SPECIAL:
+        return None if general else False
+    if general:
+        return edu in GRADS
+    higher = GRADS | {"twelve"}
+    if "twelve" in found:
+        return edu in higher
+    if "ten" in found:
+        return edu in higher | {"ten", "iti", "dip"}
+    return None
+
+
+def age_limit(text):
+    """(lowest min, highest min), (lowest max, highest max), cut-off date."""
+    low = [int(x) for x in re.findall(r"(?:min\w*|lower)\D{0,20}?\b(\d{2})\b", text, re.I)]
+    high = [int(x) for x in re.findall(r"(?:max\w*|upper)\D{0,20}?\b(\d{2})\b", text, re.I)]
+    for a, b in re.findall(r"(?<![\d/.-])(\d{2})\s*(?:-|–|to)\s*(\d{2})(?![\d/.-])", text):
+        low.append(int(a))
+        high.append(int(b))
+    if not low or not high:
+        return None
+    m = re.search(r"\bon\s*:?\s*(\d{1,2}[\s/.-]+(?:\d{1,2}|[A-Za-z]{3,9})[\s/.-]+\d{4})", text, re.I)
+    return (min(low), max(low)), (min(high), max(high)), cutoff(m[1]) if m else None
+
+
+def cutoff(text):
+    day, month, year = re.split(r"[\s/.-]+", text)
+    names = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    try:
+        number = int(month) if month.isdigit() else names.index(month[:3].lower()) + 1
+        return date(int(year), number, int(day))
+    except ValueError:
+        return None
+
+
+def checks(job, profile, born, saved=None):
+    """Lines telling the user how one vacancy compares with their profile."""
+    if not profile or not profile[0] or not is_opening(job):
+        return []
+    facts = {**(saved or {}), **job.fields, **(job.sections or {})}
+    lines = []
+    if profile[2] not in ("any", "grad"):
+        edu = profile[2]
+    else:
+        edu = "grad" if profile[2] == "grad" else None
+    if edu:
+        ok = qualification(edu, f"{job.title} {facts.get('Qualifications') or facts.get('Education') or ''}")
+        if ok is True:
+            lines.append("✅ Aapki qualification is job ke liye sahi hai")
+        elif ok is False:
+            lines.append("❌ Is job ke liye alag qualification maangi gayi hai")
+        else:
+            lines.append("ℹ️ Qualification official notification mein dekh lijiye")
+    if born:
+        limit = age_limit(str(facts.get("Age limit") or facts.get("Age") or ""))
+        if not limit:
+            lines.append("ℹ️ Age limit official notification mein dekh lijiye")
+            return lines
+        low, high, on = limit
+        age = years(born, on or v.today())
+        note = "" if on else " (aaj ke hisaab se)"
+        if low[1] <= age <= high[0]:
+            lines.append("✅ Aapki age bhi limit ke andar hai" + note)
+        elif age < low[0] or age > high[1]:
+            lines.append(
+                f"⚠️ Aapki age {age}, limit {low[0]}-{high[1]}{note}. "
+                "Category ke hisaab se chhoot mil sakti hai"
+            )
+        else:
+            lines.append("ℹ️ Post ke hisaab se age limit alag hai, notification dekh lijiye")
+    return lines
 
 
 def rank(db, hits, profile):

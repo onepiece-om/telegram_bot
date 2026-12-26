@@ -347,7 +347,7 @@ async def command(update, ctx):
             "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
             "The bot processes Telegram IDs and messages. No end-to-end secrecy. Chat profiles and matches are temporary. IDs, age group (under 10, each age from 10 to 17, or adult), timestamp and conflicting age flags can persist to prevent switching. Reports, blocks and bans retain account IDs. Telegram may retain messages. "
             "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services.\n\n"
-            "Jobs · With your permission we store work status, field and education choices with your Telegram ID to reorder vacancies. These choices stay on the bot server until you update or delete them. Skip only records your opt-out. Use /jobprofile to manage preferences.\n\n"
+            "Jobs · With your permission we store work status, field and education choices with your Telegram ID to reorder vacancies. These choices stay on the bot server until you update or delete them. An optional date of birth is stored only to compare age limits. Skip only records your opt-out. Use /jobprofile to manage preferences.\n\n"
             "The first private interaction recorded after visitor alerts are enabled sends an anonymous notification to the operator. A coded identifier is kept to avoid repeat alerts. Alerts omit names, Telegram IDs and message content.\n\n"
             "For help or a manual data deletion request, use /support in private. The operator receives your message, Telegram ID, topic and time in a private group with the bot. You can choose to include your Telegram first name. For known under-18 accounts it stays hidden. Ticket status, routing IDs and timestamps expire after 7 days per message and are removed at startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
         )
@@ -399,7 +399,7 @@ async def on_text(update, ctx):
         if state.get("until", 0) < time.monotonic():
             state.clear()
             await update.message.reply_text("Setup expired. Open /jobs again.")
-        else:
+        elif not await prefs.text_input(update, ctx, state):
             await update.message.reply_text(
                 "Upar diye buttons se chunein, ya /menu se bahar aayein."
             )

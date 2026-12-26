@@ -1,11 +1,12 @@
 """Telegram job results. Only the application button is an external link."""
 
 import asyncio
+import json
 import re
 import secrets
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 from telegram import MessageEntity, InlineKeyboardButton as B
@@ -198,6 +199,12 @@ class Results:
     until: float
     token: str
     reasons: tuple = ()
+    profile: tuple | None = None
+    born: object = None
+    saved: dict = field(default_factory=dict)
+
+    def checks(self, j):
+        return prefs.checks(j, self.profile, self.born, self.saved.get(j.detail_url))
 
     def button(self, label, action, index=0, part=0):
         return B(label, callback_data=f"job:{self.token}:{action}:{index}:{part}")
@@ -210,10 +217,12 @@ class Results:
         lines = [f"{NAMES[self.mode]} · {query}"]
         if self.reasons:
             lines.append(
-                "Active aur profile match pehle · Eligibility notice mein check karein."
+                "Aapke liye behtar matching jobs sabse upar rakhi hain 👇"
                 if any(self.reasons)
-                else "No profile matches found. Active jobs pehle."
+                else "Abhi apply wali jobs sabse upar rakhi hain 👇"
             )
+        if self.profile and self.profile[0] and not self.born:
+            lines.append("🎂 Age match ke liye /jobprofile mein date of birth add kijiye.")
         combined = self.mode in v.SCOPE and v.topic(self.query)
         if combined:
             lines.append("Boards + Sarkari Result")
@@ -231,7 +240,7 @@ class Results:
                 label = f"{i + 1}. {r.short(display(j.title), 78)}"
                 tags = [j.employer, r.short(j.location, 52)]
                 if prefs.stage(j) == 0:
-                    tags.insert(0, "🟢 Active")
+                    tags.insert(0, "🟢 Abhi apply kar sakte hain")
                 if j.fields.get("Total posts"):
                     tags.append(display(j.fields["Total posts"]) + " posts")
                 if j.reference_date:
@@ -260,8 +269,7 @@ class Results:
                         else "Notice only"
                     )
                 lines.extend(["", label, display(" · ".join(t for t in tags if t))])
-                if self.reasons and prefs.is_opening(j):
-                    lines.append(prefs.verdict(self.reasons[i]))
+                lines.extend(self.checks(j))
                 choices.append(self.button(str(i + 1), "open", i))
             rows.append(choices)
             nav = []
@@ -503,9 +511,10 @@ class Results:
             body = body[end:].strip()
         pieces.append(body)
         part = max(0, min(len(pieces) - 1, part))
-        if self.reasons and prefs.is_opening(j):
-            heading.append(prefs.verdict(self.reasons[i]))
-            heading.append("Ye profile match hai, eligibility confirm nahi.")
+        checks = self.checks(j)
+        if checks:
+            heading.extend(checks)
+            heading.append("Apply karne se pehle official notification zaroor padh lijiye 🙏")
         rows = []
         if len(pieces) > 1:
             nav = []
@@ -594,6 +603,17 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
         hits, reasons = prefs.rank(db, hits, prefs.get(update, ctx))
     res = register(update, ctx, mode, query, hits, missing, total)
     res.reasons = reasons
+    if mode not in ju.TYPES and prefs.valid(update):
+        res.profile = prefs.get(update, ctx)
+        res.born = prefs.get_dob(db, ctx.bot.id, update.effective_user.id)
+        urls = [j.detail_url for j in hits if j.detail_url]
+        for start in range(0, len(urls), 400):
+            batch = urls[start : start + 400]
+            marks = ",".join("?" for _ in batch)
+            for url, raw in db.execute(
+                f"SELECT url,facts FROM fb_job_details WHERE url IN ({marks})", batch
+            ):
+                res.saved[url] = json.loads(raw)
     ctx.user_data["flow"] = {"mode": input_mode}
     await edit(msg, *res.listing(0))
 
