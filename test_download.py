@@ -31,7 +31,8 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_owner_topic(self):
         ctx = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
         with patch.object(download.reels, "allowed", return_value=False):
-            await download.start(SimpleNamespace(), ctx)
+            group = SimpleNamespace(effective_chat=SimpleNamespace(type="supergroup"))
+            await download.start(group, ctx)
         ctx.bot.send_message.assert_not_called()
 
     async def test_link_found_in_pasted_text(self):
@@ -51,11 +52,11 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
             ctx.bot_data = {"db": sqlite3.connect(":memory:")}
             update = SimpleNamespace(
                 effective_message=SimpleNamespace(text=text, message_thread_id=1),
-                effective_chat=SimpleNamespace(id=-100),
+                effective_chat=SimpleNamespace(id=-100, type="supergroup"),
             )
             with patch.object(download.reels, "allowed", return_value=True), \
                  patch.object(download, "public", public), \
-                 patch.object(download, "job", lambda c, chat, topic, url: url):
+                 patch.object(download, "job", lambda *a: a[3]):
                 await download.start(update, ctx)
             self.assertEqual(made, ["https://example.com/a?b=1=="], text)
 
@@ -79,6 +80,41 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(download.ApplicationHandlerStop):
                 await download.pasted(update("look https://example.com/a", 5), ctx)
             start.assert_awaited_once()
+
+    async def test_others_limited_owner_not(self):
+        async def public(url):
+            return True
+
+        made = []
+        send = AsyncMock()
+        ctx = SimpleNamespace(
+            bot=SimpleNamespace(send_message=send),
+            application=SimpleNamespace(create_task=made.append),
+            bot_data={"db": sqlite3.connect(":memory:"), "support_owner": 1},
+        )
+
+        def update(user, url):
+            return SimpleNamespace(
+                effective_message=SimpleNamespace(text="/dl " + url, message_thread_id=None),
+                effective_chat=SimpleNamespace(id=user, type="private"),
+                effective_user=SimpleNamespace(id=user),
+            )
+
+        video = "https://youtu.be/abc"
+        with patch.object(download, "public", public), \
+             patch.object(download, "job", lambda *a: (a[1], a[4])):
+            for user, url in ((2, video), (2, video), (3, "https://example.com/a.zip"),
+                              (1, "https://example.com/a.zip"), (1, video)):
+                await download.start(update(user, url), ctx)
+        self.assertEqual(made, [(2, False), (1, True), (1, True)])
+        self.assertIn("10 min", send.await_args_list[1].kwargs["text"])
+
+    def test_only_listed_sites(self):
+        self.assertTrue(download.allowed_site("https://www.instagram.com/reel/x/"))
+        for url in ("http://youtube.com/a", "https://l.facebook.com/l.php?u=x",
+                    "https://youtube.com.evil.com/a", "https://youtube.com:8081/a",
+                    "https://evil.com\\@youtube.com/a"):
+            self.assertFalse(download.allowed_site(url), url)
 
     async def test_redirect_to_private_address_blocked(self):
         class Reply:

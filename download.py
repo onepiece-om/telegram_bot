@@ -1,11 +1,14 @@
-"""Owner-only downloader for a topic in the private support group.
+"""Downloader: /dl LINK.
 
-Send /dl LINK once in a topic; after that a pasted link is enough there.
+The owner: no waiting, any public link, in the support group topic or private chat.
+Everyone else: private chat only, a few video sites, one video per 10 minutes.
+In the group topic a pasted link is enough after one /dl there.
 """
 
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import re
 import shutil
@@ -31,6 +34,15 @@ FOLDER = os.environ.get("DOWNLOAD_DIR") or None  # must be shared with the local
 BUSY = asyncio.Lock()
 KEEP = 600  # The file is removed from the Telegram topic after 10 minutes.
 PREFIX = "findbuddy-dl-"
+# Limits for people other than the owner.
+PUBLIC_LIMIT = min(LIMIT, 200 * 1024 * 1024)
+PUBLIC_TIMEOUT = 600
+WAIT = 600
+SITES = {
+    "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be",
+    "instagram.com", "www.instagram.com",
+    "facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch",
+}
 LINK = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
@@ -85,13 +97,42 @@ async def direct(session, url, folder):
     raise ValueError("too many redirects")
 
 
-async def media(url, folder):
+def allowed_site(url):
+    try:
+        u = urlsplit(url)
+        return (u.scheme == "https" and "\\" not in url and not u.username
+                and u.port is None and u.hostname in SITES)
+    except ValueError:
+        return False
+
+
+def is_owner(update, ctx):
+    owner = ctx.bot_data.get("support_owner")
+    return bool(owner) and str(update.effective_user.id) == str(owner)
+
+
+def wait_left(db, user):
+    """Seconds until this user may download again. 0 books the next slot."""
+    now = int(time.time())
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS dl_use(user INTEGER PRIMARY KEY, at INTEGER)")
+        row = db.execute("SELECT at FROM dl_use WHERE user=?", (user,)).fetchone()
+        if row and row[0] + WAIT > now:
+            return row[0] + WAIT - now
+        db.execute("INSERT OR REPLACE INTO dl_use VALUES(?,?)", (user, now))
+    return 0
+
+
+async def media(url, folder, owner=True):
     """Video or audio from a web page, using yt-dlp without the bot's secrets."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "yt_dlp",
         "--ignore-config", "--no-playlist", "--no-progress",
-        "--max-filesize", str(LIMIT),
+        "--max-filesize", str(LIMIT if owner else PUBLIC_LIMIT),
+        # "generic" would follow any redirect, so strangers do not get it.
+        *([] if owner else ["--use-extractors", "default,-generic",
+                            "--playlist-items", "1", "--match-filters", "!is_live"]),
         "-S", "res:480,ext",
         "--paths", folder, "-o", "%(title).80B.%(ext)s",
         "--", url,
@@ -100,7 +141,7 @@ async def media(url, folder):
         env=env,
     )
     try:
-        async with asyncio.timeout(TIMEOUT):
+        async with asyncio.timeout(TIMEOUT if owner else PUBLIC_TIMEOUT):
             _, err = await proc.communicate()
     finally:
         if proc.returncode is None:
@@ -199,7 +240,8 @@ async def worker(app):
         await asyncio.sleep(30)
 
 
-async def job(ctx, chat, topic, url):
+async def job(ctx, chat, topic, url, owner=True):
+    limit = LIMIT if owner else PUBLIC_LIMIT
     async def say(text):
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
@@ -207,20 +249,20 @@ async def job(ctx, chat, topic, url):
         try:
             if FOLDER:
                 os.makedirs(FOLDER, exist_ok=True)
-            if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * LIMIT:
+            if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * limit:
                 await say("Not enough free disk space on the server.")
                 return
             with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
-                path = await direct(ctx.bot_data["session"], url, folder)
+                path = await direct(ctx.bot_data["session"], url, folder) if owner else None
                 if path is None:
-                    path = await media(url, folder)
-                if path.stat().st_size > LIMIT:
+                    path = await media(url, folder, owner)
+                if path.stat().st_size > limit:
                     raise TooBig
                 sent = await upload(ctx, chat, topic, path)
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
                 await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
         except TooBig:
-            await say(f"File is over the {LIMIT // 1048576} MB limit.")
+            await say(f"File is over the {limit // 1048576} MB limit.")
         except TelegramError:
             await say("Downloaded, but the upload to Telegram failed.")
         except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
@@ -229,26 +271,33 @@ async def job(ctx, chat, topic, url):
 
 
 async def start(update, ctx):
-    if not reels.allowed(update, ctx):
+    chat = update.effective_chat
+    private = chat.type == "private"
+    if not private and not reels.allowed(update, ctx):
         return
+    owner = not private or is_owner(update, ctx)
     msg = update.effective_message
     topic = {"message_thread_id": msg.message_thread_id}
-    if msg.text.startswith("/") and msg.message_thread_id is not None:
+    if not private and msg.text.startswith("/") and msg.message_thread_id is not None:
         remember(ctx.bot_data["db"], update.effective_chat.id, msg.message_thread_id)
     # Take the first link and ignore any other text pasted with it.
     url = first_link(msg.text)
     if not url:
         text = "Use: /dl https://..."
+    elif not owner and not allowed_site(url):
+        text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif not await public(url):
         text = "That link is not a public web address."
     elif BUSY.locked():
         text = "One download is already running. Try again when it finishes."
+    elif not owner and (left := wait_left(ctx.bot_data["db"], update.effective_user.id)):
+        text = f"One video every 10 minutes. Try again in {math.ceil(left / 60)} min."
     else:
         text = "Downloading…"
-    await ctx.bot.send_message(chat_id=update.effective_chat.id, text=text, **topic)
+    await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
     if text == "Downloading…":
         # Runs in the background so other users are not kept waiting.
-        ctx.application.create_task(job(ctx, update.effective_chat.id, topic, url))
+        ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
 
 
 async def pasted(update, ctx):
