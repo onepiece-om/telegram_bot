@@ -2,7 +2,8 @@
 
 The owner: no waiting, any public link, in the support group topic or private chat.
 Everyone else: private chat only, a few video sites, one video per 10 minutes.
-In the group topic a pasted link is enough after one /dl there.
+In the group topic, and in the owner's private chat, a pasted link is enough
+after one /dl there. /dl off stops that.
 """
 
 import asyncio
@@ -362,6 +363,12 @@ def is_download_topic(db, chat, topic):
     return topic is not None and row is not None and row[0] == topic
 
 
+def forget(db, chat):
+    topics(db)
+    with db:
+        db.execute("DELETE FROM dl_topic WHERE chat=?", (chat,))
+
+
 def clean_leftovers():
     """A restart in the middle of a job can leave its folder behind."""
     for path in Path(FOLDER or tempfile.gettempdir()).glob(PREFIX + "*"):
@@ -426,12 +433,25 @@ async def start(update, ctx):
     owner = not private or is_owner(update, ctx)
     msg = update.effective_message
     topic = {"message_thread_id": msg.message_thread_id}
+    words = msg.text.split()
+    command_used = words[0].startswith("/")
+    # Where pasted links work: a group topic, or the owner's private chat (0).
+    place = msg.message_thread_id if not private else 0 if owner else None
+    if command_used and words[1:] and words[1].lower() == "off":
+        if place is not None:
+            forget(ctx.bot_data["db"], chat.id)
+        await ctx.bot.send_message(chat_id=chat.id, text="Auto download is off.", **topic)
+        return
+    if private and owner and command_used:
+        remember(ctx.bot_data["db"], chat.id, 0)
     if not private and msg.text.startswith("/") and msg.message_thread_id is not None:
         remember(ctx.bot_data["db"], update.effective_chat.id, msg.message_thread_id)
     # Take the first link and ignore any other text pasted with it.
     url = first_link(msg.text)
     if not url:
         text = "Use: /dl https://..."
+        if private and owner:
+            text = "Auto download is on. Just paste a link. Send /dl off to stop."
     elif not owner and not allowed_site(url):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif not await public(url):
@@ -459,3 +479,12 @@ async def pasted(update, ctx):
         return
     await start(update, ctx)
     raise ApplicationHandlerStop  # Keep other handlers away from this link.
+
+
+async def pasted_private(update, ctx):
+    """A link without /dl in the owner's private chat. True if it was taken."""
+    if not (is_owner(update, ctx) and first_link(update.effective_message.text)
+            and is_download_topic(ctx.bot_data["db"], update.effective_chat.id, 0)):
+        return False
+    await start(update, ctx)
+    return True

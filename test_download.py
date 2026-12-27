@@ -193,3 +193,26 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_video.await_args.kwargs["width"], 640)
         self.assertEqual(bot.send_video.await_count, 1)
         self.assertEqual(bot.send_document.await_count, 1)
+
+    async def test_owner_private_links_after_dl(self):
+        db = sqlite3.connect(":memory:")
+        bot = SimpleNamespace(send_message=AsyncMock())
+        app = SimpleNamespace(create_task=lambda c: c.close())
+        ctx = SimpleNamespace(bot=bot, application=app,
+                              bot_data={"db": db, "support_owner": 7})
+
+        def update(text, user=7):
+            return SimpleNamespace(
+                effective_chat=SimpleNamespace(id=user, type="private"),
+                effective_user=SimpleNamespace(id=user),
+                effective_message=SimpleNamespace(text=text, message_thread_id=None))
+
+        link = "https://93.184.216.34/a.mp4"
+        self.assertFalse(await download.pasted_private(update(link), ctx))
+        await download.start(update("/dl"), ctx)
+        self.assertTrue(await download.pasted_private(update(link), ctx))
+        self.assertFalse(await download.pasted_private(update("hello"), ctx))
+        await download.start(update("/dl", 8), ctx)
+        self.assertFalse(await download.pasted_private(update(link, 8), ctx))
+        await download.start(update("/dl off"), ctx)
+        self.assertFalse(await download.pasted_private(update(link), ctx))

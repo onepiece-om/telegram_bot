@@ -399,6 +399,9 @@ async def on_text(update, ctx):
     ):
         await command(update, ctx)
         return
+    # After one /dl, the owner's pasted links are downloaded.
+    if await download.pasted_private(update, ctx):
+        return
     if mode == "jobprefs":
         if state.get("until", 0) < time.monotonic():
             state.clear()
