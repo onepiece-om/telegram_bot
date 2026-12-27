@@ -130,3 +130,52 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
         session = SimpleNamespace(get=lambda *a, **k: Reply())
         with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
             await download.direct(session, "https://93.184.216.34/a", d)
+
+    async def test_share_link_resolved_only_to_listed_sites(self):
+        def session(location):
+            class Reply:
+                status = 302
+                headers = {"Location": location}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+
+            return SimpleNamespace(get=lambda *a, **k: Reply())
+
+        reel = "https://www.facebook.com/reel/1"
+        self.assertEqual(await download.resolve(session(reel), "https://fb.watch/x/"), reel)
+        wall = "/login/?next=https%3A%2F%2Fwww.facebook.com%2Freel%2F1"
+        self.assertEqual(await download.resolve(
+            session(wall), "https://www.facebook.com/share/r/x/"), reel)
+        with self.assertRaises(download.Failed):
+            await download.resolve(session("http://127.0.0.1/"), "https://fb.watch/x/")
+
+    async def test_stream_playlist_left_to_ytdlp(self):
+        class Reply:
+            status = 200
+            content_type = "application/vnd.apple.mpegurl"
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        session = SimpleNamespace(get=lambda *a, **k: Reply())
+        with tempfile.TemporaryDirectory() as d:
+            url = "https://93.184.216.34/a.m3u8"
+            self.assertIsNone(await download.direct(session, url, d))
+
+    def test_cookies_and_generic_only_for_owner(self):
+        owner = download.command("https://youtu.be/a", "d", True, "c.txt")
+        other = download.command("https://youtu.be/a", "d", False)
+        self.assertIn("--cookies", owner)
+        self.assertNotIn("--cookies", other)
+        self.assertIn("default,-generic", other)
+
+    def test_error_reason_shown(self):
+        self.assertIn("bot", download.reason("ERROR: Sign in to confirm you\u2019re not a bot"))
+        self.assertEqual(download.reason("ERROR: odd"), "Could not download this link.")

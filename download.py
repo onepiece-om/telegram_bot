@@ -17,9 +17,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import aiohttp
+import imageio_ffmpeg
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
@@ -46,8 +47,34 @@ SITES = {
 LINK = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
+# Optional, from the server's environment. YouTube, Instagram and Facebook often
+# refuse cloud servers until they get a login (cookies) or another address (proxy).
+COOKIES = os.environ.get("YTDLP_COOKIES")  # cookies.txt, used for the owner only
+PROXY = os.environ.get("YTDLP_PROXY")
+# Text in a yt-dlp error, and what to tell the user. The first match wins.
+REASONS = (
+    ("not a bot", "The site is blocking this server as a bot."),
+    ("private", "This video is private."),
+    ("login required", "The site asks for a login for this video."),
+    ("log in", "The site asks for a login for this video."),
+    ("sign in", "The site asks for a login for this video."),
+    ("confirm your age", "This video is age restricted."),
+    ("in your country", "This video is blocked in the server's country."),
+    ("geo restrict", "This video is blocked in the server's country."),
+    ("drm", "This video is copy protected (DRM)."),
+    ("unsupported url", "No downloadable video was found on this page."),
+    ("429", "The site is limiting this server. Try again later."),
+)
+BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"}
+
+
 class TooBig(Exception):
     pass
+
+
+class Failed(ValueError):
+    """A download failure with a reason that can be shown to the user."""
 
 
 async def public(url):
@@ -79,6 +106,10 @@ async def direct(session, url, folder):
                 continue
             if r.status != 200 or r.content_type in ("text/html", "application/xhtml+xml"):
                 return None
+            # A stream playlist is a list of parts, not the video. yt-dlp joins them.
+            if ("mpegurl" in r.content_type or r.content_type == "application/dash+xml"
+                    or urlsplit(url).path.lower().endswith((".m3u8", ".mpd"))):
+                return None
             if (r.content_length or 0) > LIMIT:
                 raise TooBig
             name = (r.content_disposition and r.content_disposition.filename) or unquote(
@@ -106,6 +137,30 @@ def allowed_site(url):
         return False
 
 
+async def resolve(session, url):
+    """Turn a share link into the video link, without leaving the listed sites.
+
+    yt-dlp only follows these with its "generic" extractor, which strangers do not get.
+    """
+    for _ in range(5):
+        u = urlsplit(url)
+        if u.hostname != "fb.watch" and not u.path.startswith("/share/"):
+            return url
+        async with session.get(
+            url, allow_redirects=False, headers=BROWSER,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as r:
+            if r.status not in (301, 302, 303, 307, 308):
+                return url
+            url = urljoin(url, r.headers.get("Location", ""))
+        u = urlsplit(url)
+        if u.path.startswith(("/login", "/accounts/login")):
+            url = urljoin(url, parse_qs(u.query).get("next", [url])[0])
+        if not allowed_site(url):
+            raise Failed("This share link could not be opened. Send the video's own link.")
+    return url
+
+
 def is_owner(update, ctx):
     owner = ctx.bot_data.get("support_owner")
     return bool(owner) and str(update.effective_user.id) == str(owner)
@@ -123,37 +178,85 @@ def wait_left(db, user):
     return 0
 
 
+def command(url, folder, owner, cookies=None):
+    """The yt-dlp command line for one download."""
+    limit = LIMIT if owner else PUBLIC_LIMIT
+    # Choose a quality that fits the limit. "<?" keeps formats of unknown size.
+    video, audio, whole = (
+        f"[filesize<?{int(limit * share)}][filesize_approx<?{int(limit * share)}]"
+        for share in (0.85, 0.12, 1)
+    )
+    args = [
+        sys.executable, "-m", "yt_dlp",
+        "--ignore-config", "--no-playlist", "--no-progress", "--encoding", "utf-8",
+        "--max-filesize", str(limit), "--socket-timeout", "30",
+        "--concurrent-fragments", "4",
+        "-f", f"bv*{video}+ba{audio}/b{whole}/wv*+wa/w",
+        "-S", "res:480,vcodec:h264,acodec:aac",
+        "--merge-output-format", "mp4/mkv",
+        # Prints the finished file's path, and keeps the notice about skipped files.
+        "--print", "after_move:filepath", "--no-quiet",
+        "--paths", folder, "-o", "%(title).80B.%(ext)s",
+    ]
+    if not shutil.which("ffmpeg"):
+        args += ["--ffmpeg-location", imageio_ffmpeg.get_ffmpeg_exe()]
+    if owner:
+        # Lets pages behind a bot check load like in a real browser.
+        args += ["--extractor-args", "generic:impersonate"]
+    else:
+        # "generic" would follow any redirect, so strangers do not get it.
+        args += ["--use-extractors", "default,-generic",
+                 "--playlist-items", "1", "--match-filters", "!is_live"]
+    if PROXY:
+        args += ["--proxy", PROXY]
+    if cookies:
+        args += ["--cookies", cookies]
+    return args + ["--", url]
+
+
+def reason(error):
+    text = error.lower()
+    return next((say for key, say in REASONS if key in text), "Could not download this link.")
+
+
 async def media(url, folder, owner=True):
     """Video or audio from a web page, using yt-dlp without the bot's secrets."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "yt_dlp",
-        "--ignore-config", "--no-playlist", "--no-progress",
-        "--max-filesize", str(LIMIT if owner else PUBLIC_LIMIT),
-        # "generic" would follow any redirect, so strangers do not get it.
-        *([] if owner else ["--use-extractors", "default,-generic",
-                            "--playlist-items", "1", "--match-filters", "!is_live"]),
-        "-S", "res:480,ext",
-        "--paths", folder, "-o", "%(title).80B.%(ext)s",
-        "--", url,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-    )
-    try:
-        async with asyncio.timeout(TIMEOUT if owner else PUBLIC_TIMEOUT):
-            _, err = await proc.communicate()
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
+    env["PYTHONIOENCODING"] = "utf-8"
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as private:
+        cookies = None
+        # yt-dlp writes to the cookie file, so it gets a copy.
+        if owner and COOKIES and os.path.isfile(COOKIES):
+            cookies = shutil.copy(COOKIES, Path(private) / "cookies.txt")
+        proc = await asyncio.create_subprocess_exec(
+            *command(url, folder, owner, cookies),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        try:
+            async with asyncio.timeout(TIMEOUT if owner else PUBLIC_TIMEOUT):
+                out, err = await proc.communicate()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
     if proc.returncode:
-        LOG.warning("yt-dlp: %s", err.decode("utf-8", "replace")[-300:])
-        raise ValueError("unsupported")
-    files = [p for p in Path(folder).iterdir() if p.suffix not in (".part", ".ytdl")]
-    if not files:
+        lines = err.decode("utf-8", "replace").splitlines()
+        error = "\n".join(x for x in lines if x.startswith("ERROR")) or "\n".join(lines[-3:])
+        LOG.warning("yt-dlp: %s", error[-1000:])
+        raise Failed(reason(error))
+    out = out.decode("utf-8", "replace")
+    # A skipped video stream can still leave the audio alone behind.
+    if "larger than max-filesize" in out:
         raise TooBig
-    return max(files, key=lambda p: p.stat().st_size)
+    for line in reversed(out.splitlines()):
+        path = Path(line.strip())
+        if path.is_file() and path.parent.resolve() == Path(folder).resolve():
+            return path
+    if not owner:
+        raise Failed(f"File is over the {PUBLIC_LIMIT // 1048576} MB limit, or it is a live stream.")
+    raise TooBig
 
 
 async def upload(ctx, chat, topic, path):
@@ -253,7 +356,15 @@ async def job(ctx, chat, topic, url, owner=True):
                 await say("Not enough free disk space on the server.")
                 return
             with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
-                path = await direct(ctx.bot_data["session"], url, folder) if owner else None
+                session = ctx.bot_data["session"]
+                path = None
+                if owner:
+                    try:
+                        path = await direct(session, url, folder)
+                    except (aiohttp.ClientError, TimeoutError):
+                        pass  # yt-dlp may still manage, for example by acting as a browser.
+                else:
+                    url = await resolve(session, url)
                 if path is None:
                     path = await media(url, folder, owner)
                 if path.stat().st_size > limit:
@@ -261,6 +372,8 @@ async def job(ctx, chat, topic, url, owner=True):
                 sent = await upload(ctx, chat, topic, path)
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
                 await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
+        except Failed as err:
+            await say(str(err))
         except TooBig:
             await say(f"File is over the {limit // 1048576} MB limit.")
         except TelegramError:
