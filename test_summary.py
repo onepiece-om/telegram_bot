@@ -20,6 +20,8 @@ class SummaryTest(unittest.IsolatedAsyncioTestCase):
             if request.path == "/put":
                 return web.json_response({"file": {
                     "name": "files/x", "state": "ACTIVE", "uri": "u"}})
+            if request.path.endswith(summary.MODEL + ":generateContent"):
+                return web.json_response({}, status=503)  # Busy: use the backup.
             if request.path.endswith(":generateContent"):
                 return web.json_response({"candidates": [{"content": {"parts": [
                     {"text": "Steps"}]}}]})

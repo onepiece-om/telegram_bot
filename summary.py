@@ -15,6 +15,8 @@ import reels
 LOG = logging.getLogger(__name__)
 KEY = os.environ.get("GEMINI_API_KEY")
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+BACKUP = "gemini-3.5-flash-lite"  # Tried when the main model is slow or unavailable.
+ANSWER = 120  # Seconds each model gets to reply.
 API = "https://generativelanguage.googleapis.com"
 PROMPT = (
     "Watch and listen to this video, then write down what it shows, in simple English. "
@@ -26,11 +28,34 @@ PROMPT = (
 )
 
 
-async def ask(session, path):
+async def generate(session, body, head, say):
+    """Ask the main model, and the lighter one if that is slow or unavailable."""
+    for model in (MODEL, BACKUP):
+        try:
+            async with session.post(
+                f"{API}/v1beta/models/{model}:generateContent", json=body,
+                headers=head, timeout=aiohttp.ClientTimeout(total=ANSWER),
+            ) as r:
+                r.raise_for_status()
+                return await r.json()
+        except (TimeoutError, aiohttp.ClientError) as err:
+            status = getattr(err, "status", None)
+            LOG.warning("Summary: %s failed (%s %s)", model, type(err).__name__, status or "")
+            # A bad key or request fails the same way on any model.
+            if model == BACKUP or status in (400, 401, 403):
+                raise
+            if say:
+                await say("Gemini is slow or busy. Trying a lighter model…")
+
+
+async def ask(session, path, say=None):
     """Upload the video, wait until it is ready, and return Gemini's answer."""
     head = {"x-goog-api-key": KEY}
     wait = aiohttp.ClientTimeout(total=300)
     mime = mimetypes.guess_type(path.name)[0] or "video/mp4"
+    LOG.warning("Summary: uploading %d KB", path.stat().st_size // 1024)
+    if say:
+        await say("Downloaded. Sending it to Gemini…")
     async with session.post(
         f"{API}/upload/v1beta/files", json={"file": {"display_name": "video"}},
         headers={**head, "X-Goog-Upload-Protocol": "resumable",
@@ -63,12 +88,10 @@ async def ask(session, path):
             {"file_data": {"mime_type": mime, "file_uri": file["uri"]}},
             {"text": PROMPT},
         ]}]}
-        async with session.post(
-            f"{API}/v1beta/models/{MODEL}:generateContent",
-            json=body, headers=head, timeout=wait,
-        ) as r:
-            r.raise_for_status()
-            answer = await r.json()
+        LOG.warning("Summary: upload ready, waiting for the answer")
+        if say:
+            await say("Gemini is writing the summary…")
+        answer = await generate(session, body, head, say)
         parts = answer["candidates"][0]["content"]["parts"]
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         if not text:
@@ -99,7 +122,7 @@ async def job(ctx, chat, topic, url):
                     path = await download.media(url, folder, True)
                 if path.stat().st_size > download.LIMIT:
                     raise download.TooBig
-                text = await ask(session, path)
+                text = await ask(session, path, say)
             for start_at in range(0, len(text), 2000):
                 await say(text[start_at:start_at + 2000])
         except download.Failed as err:
@@ -112,6 +135,9 @@ async def job(ctx, chat, topic, url):
                 await say("The free Gemini limit is used up. Try again later.")
             else:
                 await say(f"Gemini refused the request (error {err.status}).")
+        except TimeoutError:
+            LOG.warning("Summary timed out")
+            await say("It took too long, so I stopped. Try again in a few minutes.")
         except (TelegramError, ValueError, KeyError, IndexError, OSError,
                 TimeoutError, aiohttp.ClientError) as err:
             LOG.warning("Summary failed (%s)", type(err).__name__)
