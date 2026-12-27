@@ -179,3 +179,17 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
     def test_error_reason_shown(self):
         self.assertIn("bot", download.reason("ERROR: Sign in to confirm you\u2019re not a bot"))
         self.assertEqual(download.reason("ERROR: odd"), "Could not download this link.")
+
+    async def test_mp4_sent_as_video_other_files_as_document(self):
+        bot = SimpleNamespace(send_video=AsyncMock(), send_document=AsyncMock())
+        ctx = SimpleNamespace(bot=bot)
+        shape = {"width": 640, "height": 360, "duration": 2}
+        with tempfile.TemporaryDirectory() as d, \
+             patch.object(download, "details", AsyncMock(return_value=shape)):
+            for name in ("a.mp4", "a.zip"):
+                path = download.Path(d) / name
+                path.write_bytes(b"x")
+                await download.upload(ctx, 1, {}, path)
+        self.assertEqual(bot.send_video.await_args.kwargs["width"], 640)
+        self.assertEqual(bot.send_video.await_count, 1)
+        self.assertEqual(bot.send_document.await_count, 1)

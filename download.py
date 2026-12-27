@@ -193,7 +193,7 @@ def command(url, folder, owner, cookies=None):
         "--concurrent-fragments", "4",
         "-f", f"bv*{video}+ba{audio}/b{whole}/wv*+wa/w",
         "-S", "res:480,vcodec:h264,acodec:aac",
-        "--merge-output-format", "mp4/mkv",
+        "--merge-output-format", "mp4", "--remux-video", "mkv>mp4/mov>mp4",
         # Prints the finished file's path, and keeps the notice about skipped files.
         "--print", "after_move:filepath", "--no-quiet",
         "--paths", folder, "-o", "%(title).80B.%(ext)s",
@@ -259,17 +259,52 @@ async def media(url, folder, owner=True):
     raise TooBig
 
 
+async def details(path):
+    """Size and length of a video, so Telegram shows it in the right shape."""
+    tool = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+    proc = await asyncio.create_subprocess_exec(
+        tool, "-hide_banner", "-i", str(path),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(60):
+            info = (await proc.communicate())[1].decode("utf-8", "replace")
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    size = re.search(r"Video: .*?, (\d{2,5})x(\d{2,5})", info)
+    if not size:
+        return None  # Audio only, or not a readable video.
+    width, height = int(size[1]), int(size[2])
+    if re.search(r"rotation of -?(90|270)\.", info):
+        width, height = height, width
+    found = {"width": width, "height": height}
+    if length := re.search(r"Duration: (\d+):(\d\d):(\d\d)", info):
+        found["duration"] = int(length[1]) * 3600 + int(length[2]) * 60 + int(length[3])
+    return found
+
+
 async def upload(ctx, chat, topic, path):
     options = dict(chat_id=chat, filename=path.name, read_timeout=TIMEOUT,
                    write_timeout=TIMEOUT, **topic)
+    video = await details(path) if path.suffix.lower() == ".mp4" else None
     if LOCAL:
         # The local server reads the file from disk, so it is never held in memory.
         os.chmod(path.parent, 0o755)
         os.chmod(path, 0o644)
+    if video:
+        try:
+            with path.open("rb") as f:
+                return await ctx.bot.send_video(
+                    video=path if LOCAL else f, supports_streaming=True, **video, **options
+                )
+        except BadRequest:
+            pass  # Telegram refused it as a video, so send it as a file.
+    if LOCAL:
         return await ctx.bot.send_document(document=path, **options)
-    else:
-        with path.open("rb") as f:
-            return await ctx.bot.send_document(document=f, **options)
+    with path.open("rb") as f:
+        return await ctx.bot.send_document(document=f, **options)
 
 
 def table(db):
