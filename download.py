@@ -179,7 +179,7 @@ def wait_left(db, user):
     return 0
 
 
-def command(url, folder, owner, cookies=None):
+def command(url, folder, owner, cookies=None, info=None):
     """The yt-dlp command line for one download."""
     limit = LIMIT if owner else PUBLIC_LIMIT
     # Choose a quality that fits the limit. "<?" keeps formats of unknown size.
@@ -212,6 +212,9 @@ def command(url, folder, owner, cookies=None):
         args += ["--proxy", PROXY]
     if cookies:
         args += ["--cookies", cookies]
+    if info:
+        # The title and description, to write under the video.
+        args += ["--print-to-file", "after_move:%(title|)s\n\n%(description|)s", info]
     return args + ["--", url]
 
 
@@ -220,7 +223,16 @@ def reason(error):
     return next((say for key, say in REASONS if key in text), "Could not download this link.")
 
 
-async def media(url, folder, owner=True):
+def caption(text):
+    """Fit Telegram's limit of 1024, which counts an emoji as two."""
+    text = text.strip()
+    data = text.encode("utf-16-le")
+    if len(data) > 2048:
+        text = data[:2046].decode("utf-16-le", "ignore").rstrip() + "…"
+    return text
+
+
+async def media(url, folder, owner=True, note=None):
     """Video or audio from a web page, using yt-dlp without the bot's secrets."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     env["PYTHONIOENCODING"] = "utf-8"
@@ -229,8 +241,9 @@ async def media(url, folder, owner=True):
         # yt-dlp writes to the cookie file, so it gets a copy.
         if owner and COOKIES and os.path.isfile(COOKIES):
             cookies = shutil.copy(COOKIES, Path(private) / "cookies.txt")
+        info = Path(private) / "info.txt"
         proc = await asyncio.create_subprocess_exec(
-            *command(url, folder, owner, cookies),
+            *command(url, folder, owner, cookies, str(info)),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
@@ -242,6 +255,8 @@ async def media(url, folder, owner=True):
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+        if note is not None and info.is_file():
+            note["caption"] = caption(info.read_text("utf-8", "replace"))
     if proc.returncode:
         lines = err.decode("utf-8", "replace").splitlines()
         error = "\n".join(x for x in lines if x.startswith("ERROR")) or "\n".join(lines[-3:])
@@ -286,9 +301,11 @@ async def details(path):
     return found
 
 
-async def upload(ctx, chat, topic, path):
+async def upload(ctx, chat, topic, path, text=None):
     options = dict(chat_id=chat, filename=path.name, read_timeout=TIMEOUT,
                    write_timeout=TIMEOUT, **topic)
+    if text:
+        options["caption"] = text
     video = await details(path) if path.suffix.lower() == ".mp4" else None
     if LOCAL:
         # The local server reads the file from disk, so it is never held in memory.
@@ -400,6 +417,7 @@ async def job(ctx, chat, topic, url, owner=True):
             with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
                 session = ctx.bot_data["session"]
                 path = None
+                note = {}
                 if owner:
                     try:
                         path = await direct(session, url, folder)
@@ -408,10 +426,10 @@ async def job(ctx, chat, topic, url, owner=True):
                 else:
                     url = await resolve(session, url)
                 if path is None:
-                    path = await media(url, folder, owner)
+                    path = await media(url, folder, owner, note)
                 if path.stat().st_size > limit:
                     raise TooBig
-                sent = await upload(ctx, chat, topic, path)
+                sent = await upload(ctx, chat, topic, path, note.get("caption"))
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
                 await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
         except Failed as err:

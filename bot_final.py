@@ -43,6 +43,7 @@ import link_payments
 import random_chat
 import reels
 import sources as src
+import summary
 import support
 import visitors
 
@@ -940,6 +941,9 @@ def build(token, request=None):
     app.add_handler(CallbackQueryHandler(reels.callback, pattern=r"^reel:"))
     app.add_handler(
         CommandHandler("dl", download.start, filters=filters.UpdateType.MESSAGE)
+    )
+    app.add_handler(
+        CommandHandler("summary", summary.start, filters=filters.UpdateType.MESSAGE)
     )
     for name, handler in (("announce", alerts.announce), ("alerts", alerts.toggle)):
         app.add_handler(
