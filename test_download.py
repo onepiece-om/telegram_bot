@@ -8,8 +8,13 @@ import download
 
 
 class DownloadTest(unittest.IsolatedAsyncioTestCase):
-    async def test_file_deleted_only_when_due(self):
+    def database(self):
         db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        return db
+
+    async def test_file_deleted_only_when_due(self):
+        db = self.database()
         bot = SimpleNamespace(delete_message=AsyncMock())
         download.expire_later(db, -100, 7)
         await download.expire(bot, db)
@@ -49,7 +54,7 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
                 bot=SimpleNamespace(send_message=AsyncMock()),
                 application=SimpleNamespace(create_task=made.append),
             )
-            ctx.bot_data = {"db": sqlite3.connect(":memory:")}
+            ctx.bot_data = {"db": self.database()}
             update = SimpleNamespace(
                 effective_message=SimpleNamespace(text=text, message_thread_id=1),
                 effective_chat=SimpleNamespace(id=-100, type="supergroup"),
@@ -61,7 +66,7 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(made, ["https://example.com/a?b=1=="], text)
 
     async def test_pasted_link_only_in_download_topic(self):
-        db = sqlite3.connect(":memory:")
+        db = self.database()
         download.remember(db, -100, 5)
         ctx = SimpleNamespace(bot_data={"db": db})
 
@@ -90,7 +95,7 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
         ctx = SimpleNamespace(
             bot=SimpleNamespace(send_message=send),
             application=SimpleNamespace(create_task=made.append),
-            bot_data={"db": sqlite3.connect(":memory:"), "support_owner": 1},
+            bot_data={"db": self.database(), "support_owner": 1},
         )
 
         def update(user, url):
@@ -195,7 +200,7 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_document.await_count, 1)
 
     async def test_owner_private_links_after_dl(self):
-        db = sqlite3.connect(":memory:")
+        db = self.database()
         bot = SimpleNamespace(send_message=AsyncMock())
         app = SimpleNamespace(create_task=lambda c: c.close())
         ctx = SimpleNamespace(bot=bot, application=app,

@@ -30,6 +30,7 @@ import reels
 import extras
 import panel
 import reel_text
+import ig_public
 import disk_import
 import disk_request
 
@@ -411,7 +412,45 @@ def reason(error):
     return next((say for key, say in REASONS if key in text), "Could not download this link.")
 
 
+class ReelFailure(Failed):
+    def __init__(self, problem):
+        self.label = "IG-" + problem.code
+        super().__init__(str(problem))
+
+
 async def media(url, folder, owner=True, note=None):
+    canonical = ig_public.reel(url)
+    if not canonical:
+        return await _extract(url, folder, owner, note)
+    try:
+        try:
+            return await _extract(canonical, folder, owner, note)
+        except (TimeoutError, aiohttp.ClientError):
+            raise ig_public.Problem("NET") from None
+        except FileNotFoundError:
+            raise ig_public.Problem("TOOL") from None
+        except ig_public.Problem as problem:
+            # Only if the extractor could not interpret the public page.
+            # Never retry access denials, rate limits or private content.
+            if problem.code not in ("EMPTY", "FORMAT", "PARSE"):
+                raise
+            try:
+                path = await ig_public.fallback(
+                    canonical, folder, LIMIT if owner else PUBLIC_LIMIT, public, TooBig
+                )
+            except (TimeoutError, aiohttp.ClientError):
+                raise ig_public.Problem("NET") from None
+            if not path:
+                raise
+            if note is not None:
+                note.pop("caption", None)
+            return path
+    except ig_public.Problem as problem:
+        LOG.warning("Instagram download failed (IG-%s)", problem.code)
+        raise ReelFailure(problem) from None
+
+
+async def _extract(url, folder, owner=True, note=None):
     """Video or audio from a web page, using yt-dlp without the bot's secrets."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     env["PYTHONIOENCODING"] = "utf-8"
@@ -435,12 +474,16 @@ async def media(url, folder, owner=True, note=None):
                 proc.kill()
                 await proc.wait()
         if note is not None and info.is_file():
-            note["caption"] = info.read_text("utf-8", "replace").strip()[:8000]
+            with info.open("r", encoding="utf-8", errors="replace") as caption:
+                note["caption"] = caption.read(8000).strip()
     if proc.returncode:
         lines = err.decode("utf-8", "replace").splitlines()
         error = "\n".join(x for x in lines if x.startswith("ERROR")) or "\n".join(lines[-3:])
         if "larger than max-filesize" in (out + err).decode("utf-8", "replace").lower():
             raise TooBig
+        if ig_public.reel(url):
+            code = ig_public.diagnose(err.decode("utf-8", "replace"), proc.returncode)
+            raise ig_public.Problem(code)
         if owner and not re.search(r"(?i)HTTP error|restricted|sign in|login required|DRM",error) and re.search(r"(?im)^ERROR: (?:\[generic\] )?Unsupported URL:", error):
             raise NoPlayer(owner_reason(error))
         message = owner_reason(error) if owner else reason(error)
@@ -448,13 +491,20 @@ async def media(url, folder, owner=True, note=None):
         raise Failed(message)
     out = out.decode("utf-8", "replace")
     # A skipped video stream can still leave the audio alone behind.
-    if "larger than max-filesize" in out:
+    if "larger than max-filesize" in out.lower() or b"larger than max-filesize" in err.lower():
         raise TooBig
     for line in reversed(out.splitlines()):
         path = Path(line.strip())
         if (path.parent.resolve() == Path(folder).resolve() and not path.is_symlink()
                 and path.is_file() and path.stat().st_size):
             return path
+    if ig_public.reel(url):
+        # Some extractor skips leave no output path despite a successful exit.
+        diagnostic = err.decode("utf-8", "replace") + "\n" + out
+        code = ig_public.diagnose(diagnostic, proc.returncode)
+        if code == "OTHER" and not diagnostic.strip():
+            code = "EMPTY"
+        raise ig_public.Problem(code)
     if not owner:
         raise Failed(f"File is over the {PUBLIC_LIMIT // 1048576} MB limit, or it is a live stream.")
     raise Failed("No complete media file was produced (DL-EMPTY).")
@@ -628,7 +678,10 @@ async def job(ctx, chat, topic, url, owner=True):
                 path = None
                 note = {}
                 hint = {}
-                if owner:
+                clean_reel = ig_public.reel(url)
+                if clean_reel:
+                    url = clean_reel
+                elif owner:
                     try:
                         path = await direct(session, url, folder, hint)
                     except (aiohttp.ClientError, TimeoutError):
@@ -660,7 +713,8 @@ async def job(ctx, chat, topic, url, owner=True):
                             raise Failed(DISK_PAGE if diskwala(url) else str(exc)) from None
                 if path.stat().st_size > limit:
                     raise TooBig
-                if share and not await disk_import.safe(ctx, chat, topic):
+                # The topic may have gained a member while the file was downloading.
+                if (share or (owner and chat < 0)) and not await disk_import.safe(ctx, chat, topic):
                     return
                 if ig or disk:
                     sent = await upload(ctx, chat, topic, path, None, video_only=True)
@@ -671,6 +725,9 @@ async def job(ctx, chat, topic, url, owner=True):
                 if ig:
                     reel_text.save(ctx.bot_data, chat, topic, sent.message_id, note.get("caption"), KEEP)
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
+        except ReelFailure as err:
+            panel.error(ctx.bot_data, ctx.bot.id, err.label)
+            await ctx.bot.send_message(chat_id=chat, text=str(err), **topic)
         except Failed as err:
             msg = str(err)
             if owner and diskwala(url) and not msg.startswith("DiskWala"):
