@@ -235,6 +235,15 @@ async def command(update, ctx):
             )
             or "No recorded errors."
         )
+        from importlib.metadata import version, PackageNotFoundError
+        import sys
+        def tool(package):
+            try:
+                return version(package)
+            except PackageNotFoundError:
+                return "missing"
+        text += (f"\n\nReel diagnostics · Python {sys.version_info.major}.{sys.version_info.minor}"
+                 f"\nyt-dlp {tool('yt-dlp')} · curl-cffi {tool('curl-cffi')}")
     elif name == "backup":
         source = db.execute("pragma database_list").fetchone()[2]
         if not source:

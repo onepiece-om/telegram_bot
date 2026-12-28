@@ -414,7 +414,7 @@ def reason(error):
 
 class ReelFailure(Failed):
     def __init__(self, problem):
-        self.label = "IG-" + problem.code
+        self.label = ("IG-" + problem.code + " " + problem.trace).strip()[:60]
         super().__init__(str(problem))
 
 
@@ -433,14 +433,22 @@ async def media(url, folder, owner=True, note=None):
             # Only if the extractor could not interpret the public page.
             # Never retry access denials, rate limits or private content.
             if problem.code not in ("EMPTY", "FORMAT", "PARSE"):
-                raise
+                # One anonymous public-page check on an unclassified owner failure.
+                # Never retry denied requests, reuse credentials, or retry in a loop.
+                if problem.code != "OTHER" or not owner or not problem.trace:
+                    raise
+            origin = (problem.code + " " + problem.trace).strip()
             try:
                 path = await ig_public.fallback(
                     canonical, folder, LIMIT if owner else PUBLIC_LIMIT, public, TooBig
                 )
+            except ig_public.Problem as second:
+                second.trace = "public-check after " + origin
+                raise
             except (TimeoutError, aiohttp.ClientError):
-                raise ig_public.Problem("NET") from None
+                raise ig_public.Problem("NET","public-check after " + origin) from None
             if not path:
+                problem.trace = "no-mp4 " + problem.trace
                 raise
             if note is not None:
                 note.pop("caption", None)
@@ -482,8 +490,7 @@ async def _extract(url, folder, owner=True, note=None):
         if "larger than max-filesize" in (out + err).decode("utf-8", "replace").lower():
             raise TooBig
         if ig_public.reel(url):
-            code = ig_public.diagnose(err.decode("utf-8", "replace"), proc.returncode)
-            raise ig_public.Problem(code)
+            raise ig_public.process_problem(out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), proc.returncode)
         if owner and not re.search(r"(?i)HTTP error|restricted|sign in|login required|DRM",error) and re.search(r"(?im)^ERROR: (?:\[generic\] )?Unsupported URL:", error):
             raise NoPlayer(owner_reason(error))
         message = owner_reason(error) if owner else reason(error)
@@ -500,11 +507,7 @@ async def _extract(url, folder, owner=True, note=None):
             return path
     if ig_public.reel(url):
         # Some extractor skips leave no output path despite a successful exit.
-        diagnostic = err.decode("utf-8", "replace") + "\n" + out
-        code = ig_public.diagnose(diagnostic, proc.returncode)
-        if code == "OTHER" and not diagnostic.strip():
-            code = "EMPTY"
-        raise ig_public.Problem(code)
+        raise ig_public.process_problem(out, err.decode("utf-8", "replace"), proc.returncode)
     if not owner:
         raise Failed(f"File is over the {PUBLIC_LIMIT // 1048576} MB limit, or it is a live stream.")
     raise Failed("No complete media file was produced (DL-EMPTY).")

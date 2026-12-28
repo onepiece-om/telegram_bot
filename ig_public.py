@@ -61,6 +61,12 @@ def preview(html, url):
         for e in doc.select("meta[property][content]")
         if e["property"].lower() in ("og:video", "og:video:url", "og:video:secure_url")
     }
+    # Some publishers provide an explicit video enclosure rather than og:video.
+    if not links:
+        links = {
+            e["href"].strip()
+            for e in doc.select('link[rel~="enclosure"][type="video/mp4"][href]')
+        }
     if len(links) != 1:
         return None
     target = links.pop()
@@ -91,14 +97,83 @@ MESSAGES = {
     "TOOL": "The server needs its media tools checked.",
     "PARSE": "Could not read this Instagram reel.",
     "DATA": "Instagram did not return a complete MP4.",
-    "OTHER": "Instagram download failed.",
+    "HTTP": "Instagram did not accept the request.",
+    "OTHER": "Could not retrieve this reel.",
 }
 
 
 class Problem(Exception):
-    def __init__(self, code):
+    def __init__(self, code, trace=""):
         self.code = code
+        self.trace = trace
         super().__init__(f"{MESSAGES[code]} (IG-{code})")
+
+
+def process_problem(out, err, status):
+    # Keep only fixed error markers from stdout; private file names can occur there.
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    extra = "\n".join(
+        line
+        for line in clean.splitlines()
+        if line.lstrip().lower().startswith(("error:", "warning:"))
+    )
+    diagnostic = err + "\n" + extra
+    code = diagnose(diagnostic, status)
+    if status == 0 and not out.strip() and not err.strip():
+        code = "EMPTY"
+    stage = "start"
+    for line in clean.lower().splitlines():
+        if line.startswith("[instagram]"):
+            stage = next(
+                (
+                    label
+                    for key, label in (
+                        ("setting up session", "session"),
+                        ("checking post accessibility", "check"),
+                        ("graphql", "metadata"),
+                        ("downloading webpage", "page"),
+                        ("downloading video info", "metadata"),
+                    )
+                    if key in line
+                ),
+                "extract",
+            )
+        elif line.startswith("[info]") and "downloading" in line:
+            stage = "select"
+        elif line.startswith("[download]"):
+            stage = "transfer"
+        elif line.startswith(("[merger]", "[videoremuxer]", "[fixup")):
+            stage = "merge"
+    trace = f"{stage} exit={status}"
+    # Only allowlisted fields, never a raw URL, username, file path or exception string.
+    safe = re.sub(r"https?://\S+", "", diagnostic.lower())
+    http = re.search(
+        r"\b(?:http(?: error)?|status(?: code)?)\s*[:=]?\s*([45][0-9]{2})\b", safe
+    )
+    curl = re.search(r"\bcurl:\s*\(([0-9]{1,3})\)", safe)
+    if http:
+        trace += " http=" + http[1]
+    elif curl:
+        trace += " curl=" + curl[1]
+    elif not diagnostic.strip():
+        trace += " no-stderr"
+    else:
+        for token in (
+            "keyerror",
+            "typeerror",
+            "valueerror",
+            "indexerror",
+            "attributeerror",
+            "jsondecodeerror",
+            "unicodeencodeerror",
+            "sslerror",
+            "oserror",
+            "traceback",
+        ):
+            if token in safe:
+                trace += " " + token
+                break
+    return Problem(code, trace)
 
 
 def diagnose(stderr, status):
@@ -106,6 +181,11 @@ def diagnose(stderr, status):
     # The empty-response message includes login advice even for public posts.
     main = "\n".join(
         line.partition("check if this post is accessible")[0] for line in s.splitlines()
+    )
+    main = re.sub(
+        r"\b(?:http(?: error)?|status(?: code)?)\s*[:=]?\s*([45][0-9]{2})\b",
+        r"http error \1",
+        main,
     )
     for code, words in (
         (
@@ -134,6 +214,18 @@ def diagnose(stderr, status):
                 "challenge_required",
                 "checkpoint_required",
                 "not a bot",
+                "restricted",
+                "age gate",
+                "not permitted",
+                "captcha",
+                "consent required",
+                "access is denied",
+                "challenge required",
+                "not authorized",
+                "disabled",
+                "permission required",
+                "not allowed",
+                "try again in",
             ),
         ),
         (
@@ -148,6 +240,14 @@ def diagnose(stderr, status):
                 "http error 401",
                 "cookies are no longer valid",
                 "only available to",
+                "account required",
+                "followers only",
+                "authentication required",
+                "unauthorized",
+                "logged in",
+                "sign up",
+                "login_required",
+                "follow this account",
             ),
         ),
         (
@@ -159,6 +259,14 @@ def diagnose(stderr, status):
                 "not available in your country",
                 "unavailable",
                 "has been removed",
+                "no longer available",
+                "isn't available",
+                "isn’t available",
+                "is not available in your",
+                "not found on instagram",
+                "does not exist",
+                "has been deleted",
+                "geo-restricted",
             ),
         ),
         (
@@ -172,6 +280,16 @@ def diagnose(stderr, status):
                 "invalid output template",
                 "postprocessing:",
                 "permission denied",
+                "read-only file system",
+                "file name too long",
+                "invalid argument:",
+                "cannot open shared object file",
+                "modulenotfounderror",
+                "importerror:",
+                "failed to load shared library",
+                "requires python",
+                "is not supported by this version",
+                "not a valid netscape",
             ),
         ),
         (
@@ -183,9 +301,26 @@ def diagnose(stderr, status):
                 "name or service not known",
                 "connection reset",
                 "network is unreachable",
-                "http error 50",
+                "http error 5",
+                "failed to resolve",
+                "could not resolve",
+                "connection refused",
+                "connection aborted",
+                "connection closed",
+                "connection broken",
+                "remote end closed",
+                "unable to connect",
+                "proxyerror",
+                "sslerror",
+                "ssl certificate",
+                "curl: (6)",
+                "curl: (7)",
+                "curl: (28)",
+                "curl: (35)",
+                "curl: (60)",
             ),
         ),
+        ("HTTP", ("http error 4",)),
         (
             "EMPTY",
             (
@@ -202,6 +337,12 @@ def diagnose(stderr, status):
                 "unable to parse",
                 "unsupported url",
                 "unable to decode",
+                "failed to extract",
+                "invalid json",
+                "jsondecodeerror",
+                "unexpected response",
+                "unable to find video",
+                "failed to parse",
             ),
         ),
     ):
@@ -222,6 +363,8 @@ def gate(r):
         and "login" in r.headers.get("Location", "").lower()
     ):
         raise Problem("LOGIN")
+    if 400 <= r.status < 500:
+        raise Problem("HTTP")
     return r.status == 200
 
 
