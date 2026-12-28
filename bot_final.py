@@ -36,6 +36,7 @@ import channel
 import display
 import download
 import disk_import
+import disk_request
 import hub
 import job_ui
 import job_profile as prefs
@@ -874,6 +875,9 @@ def build(token, request=None):
         builder.local_mode(True)
     app = builder.build()
     app.bot_data["enable_refresh"] = request is None
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE,
+        disk_request.guard_bot),group=-7)
+    app.add_handler(CallbackQueryHandler(disk_request.confirm,pattern=r"^dw:once$"),group=-7)
     app.add_handler(
         MessageHandler(
             filters.UpdateType.MESSAGE

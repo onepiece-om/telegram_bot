@@ -28,6 +28,7 @@ from telegram.ext import ApplicationHandlerStop
 
 import reels
 import disk_import
+import disk_request
 
 LOG = logging.getLogger(__name__)
 # A local Bot API server accepts files up to 2000 MB, the public one only 50 MB.
@@ -97,6 +98,16 @@ def public_video_link(base, doc):
     if not diskwala(base) or doc.find("base", href=True):
         return None
     choices = set()
+    # Some servers publish only a standard Open Graph video or a rel=enclosure.
+    # Ignore embeds, JS variables, thumbnails and promotional players.
+    for tag in doc.select('meta[property][content], link[rel~="enclosure"][href]'):
+        if tag.name=="meta" and tag.get("property","").lower() not in (
+            "og:video","og:video:url","og:video:secure_url"
+        ):
+            continue
+        target = same_site(base, tag.get("content") or tag.get("href"))
+        if target and urlsplit(target).path.lower().endswith((".mp4",".mov",".webm",".m4v",".mkv")):
+            choices.add(target)
     for el in doc.select("a[href], video[src], video source[src]"):
         if el.find_parent(["template", "noscript"]) or el.has_attr("hidden") or el.has_attr("disabled"):
             continue
@@ -578,6 +589,7 @@ async def worker(app):
         try:
             await expire(app.bot, app.bot_data["db"])
             disk_import.prune(app.bot_data["db"])
+            await disk_request.timeout(app)
         except Exception as err:  # noqa: BLE001
             LOG.warning("File cleanup failed (%s)", type(err).__name__)
         await asyncio.sleep(30)
@@ -616,6 +628,8 @@ async def job(ctx, chat, topic, url, owner=True):
                         pass  # yt-dlp may still manage, for example by acting as a browser.
                 else:
                     url = await resolve(session, url)
+                if share and path is None and hint.get("frame") and not hint.get("download"):
+                    path = await embedded_file(session, hint["frame"], folder)
                 if owner and path is None and diskwala(url) and hint.get("download"):
                     path = await direct(session, hint["download"], folder, video_only=True)
                 if share and path is None:
@@ -646,7 +660,7 @@ async def job(ctx, chat, topic, url, owner=True):
         except TooBig:
             await say(f"File is over the {limit // 1048576} MB limit.")
         except TelegramError:
-            await say("Downloaded, but the upload to Telegram failed.")
+            await say("Telegram could not complete this request." if share else "Downloaded, but the upload to Telegram failed.")
         except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
             LOG.warning("Download failed (%s)", type(err).__name__)
             message = "Could not download this link."
@@ -704,7 +718,11 @@ async def start(update, ctx):
     elif not owner and not allowed_site(url):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif owner and disk_import.digest(url):
-        text = "One download is already running. Try again when it finishes." if BUSY.locked() else "Checking DiskWala…"
+        # App links get one final result instead of a series of status messages.
+        if not BUSY.locked():
+            ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
+            return
+        text = "One download is already running. Try again when it finishes."
     elif not await public(url):
         text = "That link is not a public web address."
     elif BUSY.locked():
@@ -714,7 +732,7 @@ async def start(update, ctx):
     else:
         text = "Downloading…"
     await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
-    if text in ("Downloading…", "Checking DiskWala…"):
+    if text == "Downloading…":
         # Runs in the background so other users are not kept waiting.
         ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
 

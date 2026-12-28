@@ -15,7 +15,8 @@ from telegram.ext import ApplicationHandlerStop
 import reels
 import support
 
-PROMPT = "DiskWala · Open in app"
+LEGACY_PROMPT = "DiskWala · Open in app"
+PROMPT = "DiskWala · No direct video"
 WINDOW = 7 * 86400
 SHARE = re.compile(r"https://(?:www\.)?diskwala\.com/app/([a-fA-F0-9]{24})/?")
 COLUMNS = "bot=? AND owner=? AND chat=? AND topic=?"
@@ -73,22 +74,44 @@ async def prompt(ctx, chat, topic, url):
         return
     db = ctx.bot_data["db"]
     prune(db)
-    sent = await ctx.bot.send_message(
-        chat_id=chat,
-        **topic,
-        text=PROMPT + "\nNo direct video found. Tap below to download in DiskWala.\n\n"
-        "Optional · If the video appears in Files, reply here with that one video within 1 hour. "
-        "I’ll remember its Telegram file ID for 7 days in this chat or topic. "
-        "Send the same /dl link again to get it. Your upload stays in Telegram. "
-        "Use /dl forget LINK to unlink.",
-        reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton("Open in DiskWala ↗", url=url)]]
-        )
+    import disk_request
+
+    note = (
+        "Send once shares this link with a third party."
+        if disk_request.enabled(ctx)
+        else "Draft opens a third-party chat. Only Send shares the link."
     )
+    args = {
+        "text": PROMPT
+        + "\n"
+        + note
+        + "\nOptional video reply saves its ID for 7 days.",
+        "reply_markup": disk_request.options(ctx, url),
+    }
+    key = (*scope(ctx, chat, topic), ref)
+    prior = db.execute(
+        "SELECT prompt,fid,kind FROM dw_owner WHERE " + COLUMNS + " AND ref=?", key
+    ).fetchone()
+    if prior and (prior[1] or prior[2] == "attempted"):
+        return
+    if prior and prior[0]:
+        # Keep the original message ID so previous replies stay valid.
+        try:
+            await ctx.bot.edit_message_text(chat_id=chat, message_id=prior[0], **args)
+            return
+        except BadRequest as exc:
+            reason = str(exc).lower()
+            if "not modified" in reason:
+                return
+            if "message to edit not found" not in reason:
+                raise
+    sent = await ctx.bot.send_message(chat_id=chat, **topic, **args)
     with db:
         db.execute(
-            "INSERT OR REPLACE INTO dw_owner VALUES(?,?,?,?,?,?,NULL,NULL,?)",
-            (*scope(ctx, chat, topic), ref, sent.message_id, int(time.time()) + 3600),
+            """INSERT INTO dw_owner VALUES(?,?,?,?,?,?,NULL,NULL,?)
+            ON CONFLICT(bot,owner,chat,topic,ref) DO UPDATE SET
+            prompt=excluded.prompt,until=excluded.until WHERE dw_owner.fid IS NULL""",
+            (*key, sent.message_id, int(time.time()) + 3600),
         )
 
 
@@ -135,7 +158,7 @@ async def attachment(update, ctx):
         original
         and original.from_user
         and original.from_user.id == ctx.bot.id
-        and (original.text or "").startswith(PROMPT + "\n")
+        and (original.text or "").startswith((PROMPT + "\n", LEGACY_PROMPT + "\n"))
     ):
         return
     # Never let a reply to this private prompt reach a chat partner or ticket handler.
