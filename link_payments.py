@@ -211,8 +211,9 @@ class LinkPayments:
         await self.refund(receipt, uid, charge)
 
     async def command(self, uid, action, arg):
+        import command_menu as cm
         if action == "terms":
-            await self.room.say(uid, TERMS)
+            await self.room.say(uid, TERMS, cm.nav("paysupport","privacy"))
             return
         number = int(arg) if arg.isdecimal() and len(arg) <= 18 else 0
         if action == "paysupport":
@@ -243,10 +244,14 @@ class LinkPayments:
                 )
                 if rows
                 else "No link payments on this account. Use /terms for help.",
+                cm.nav("terms","support"),
             )
             return
         if uid not in channel.ADMINS:
             await self.room.say(uid, "Admin access required.")
+            return
+        if not arg and action in cm.GUIDES:
+            await self.room.say(uid,cm.GUIDES[action],cm.nav("payissues","payrefund","payresolve"))
             return
         if action == "payissues":
             rows = self.db.execute(
@@ -259,6 +264,7 @@ class LinkPayments:
                     for i, who, state, date in rows
                 )
                 or "No open payment issues.",
+                cm.nav("payrefund","payresolve"),
             )
             return
         row = self.db.execute(

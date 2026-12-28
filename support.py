@@ -192,13 +192,17 @@ async def group(update, ctx):
         or msg.via_bot
     ):
         raise ApplicationHandlerStop
-    # Let the owner use a few public commands inside the bound support group.
+    # Keep menu commands separate from ticket replies.
+    import command_menu as cm
     head, _, target = (text.split() or [""])[0].lower().partition("@")
+    if cmd == "/commands":
+        return
     if (
         not setup
         # Only in a separate topic; the main topic stays for complaints.
         and getattr(msg, "is_topic_message", False)
-        and head in ("/videos", "/menu", "/help", "/reels", "/dl", "/audio", "/summary")
+        and (head in ("/videos", "/menu", "/help", "/reels", "/dl", "/audio", "/summary", "/commands")
+             or head in {"/"+key for key in cm.CAT} or head in ("/movie","/tv","/series","/clips","/episode","/documentaries"))
         and target in ("", ctx.bot.username.lower())
     ):
         return
@@ -215,6 +219,7 @@ async def group(update, ctx):
                 chat,
                 "Support group connected. Keep this group private with just you and the bot. "
                 + note,
+                reply_markup=cm.private_link(ctx.bot),
             )
             with db:
                 db.execute(
@@ -291,6 +296,7 @@ async def answer_ticket(ctx, msg, chat, owner, text):
 
 
 async def status(ctx, chat, target):
+    import command_menu as cm
     counts = dict(
         ctx.bot_data["db"].execute(
             "SELECT state,count(DISTINCT ticket) FROM support_routes WHERE owner=? AND inbox=? GROUP BY state",
@@ -306,6 +312,7 @@ async def status(ctx, chat, target):
             for label in ("Open", "Answered", "Resolved")
         )
         + "\nUse Telegram Reply within 7 days. Mark resolved when finished. Send /group in my private chat for the shortcut.",
+        reply_markup=cm.nav("group", "dashboard") if target>0 else cm.private_link(ctx.bot),
     )
 
 
@@ -357,6 +364,7 @@ async def begin(ctx, uid, user):
     flow.clear()
     chat = inbox_id(ctx)
     if uid == ctx.bot_data["support_owner"]:
+        import command_menu as cm
         if await private_pair(ctx, chat):
             await status(ctx, chat, uid)
         else:
@@ -364,6 +372,7 @@ async def begin(ctx, uid, user):
                 ctx.bot,
                 uid,
                 f"Support group unavailable. Send /bindsupport@{ctx.bot.username} in your private group with only this bot.",
+                reply_markup=cm.nav("group","dashboard"),
             )
         return
     if not chat:

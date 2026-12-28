@@ -200,8 +200,10 @@ async def command(update, ctx):
     bot = ctx.bot.id
     parts = msg.text.split(maxsplit=1)
     name = parts[0].split("@")[0][1:].lower()
-    kb = None
+    import command_menu as cm
+    kb = cm.nav("dashboard","health","stats","errors")
     if name == "dashboard":
+        kb = cm.dashboard()
         count = lambda sql: db.execute(sql, (bot,)).fetchone()[0]
         total = count("SELECT count(*) FROM visitor_seen WHERE bot=?")
         active = count(
@@ -248,6 +250,9 @@ async def command(update, ctx):
         source = db.execute("pragma database_list").fetchone()[2]
         if not source:
             text = "File database unavailable."
+        elif len(parts) != 2 or parts[1] != "confirm":
+            text = "Create a database backup on the server? Only the latest three are retained."
+            kb = K([[cm.button("Create backup","make:backup"), cm.button("Cancel","page:owner")]])
         elif d.get("backup_busy"):
             text = "Backup already running."
         else:
@@ -264,13 +269,14 @@ async def command(update, ctx):
                     result = "Backup failed. Check disk space and permissions."
                 finally:
                     d.pop("backup_busy", None)
-                await ctx.bot.send_message(chat_id=uid, text=result)
+                await ctx.bot.send_message(chat_id=uid, text=result, reply_markup=kb)
 
             ctx.application.create_task(run())
             return
     else:
         if len(parts) < 2 or len(parts[1]) > 1000:
-            text = "Use /broadcast followed by up to 1,000 characters. You will see a preview."
+            text = "Announcement · Preview before sending to subscribers."
+            kb = K([[cm.button("Write announcement","ask:broadcast")],[cm.go("dashboard")]])
         else:
             recipients = set(subscribers(db, "news")) - {uid}
             token = secrets.token_hex(6)

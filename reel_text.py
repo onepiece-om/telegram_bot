@@ -89,11 +89,20 @@ async def request(update, ctx):
     else:
         text = "Is chat mein recent Instagram caption nahi mila."
     # Plain text only, including when a caption contains HTML or a URL.
+    kb = None
+    if cmd.startswith("/") and not reply and len(parts) == 1:
+        import command_menu as cm
+        owner = user.id == ctx.bot_data.get("support_owner")
+        kind = cmd[1:]
+        kb = cm.media_keys(kind, owner)
+        if key not in cache:
+            text = {"lyrics": "Lyrics · Choose a source", "summary": "Summary · Choose a source"}.get(kind, text) if owner else text
     for pos in range(0, len(text), 1900):
         await ctx.bot.send_message(
             chat_id=chat.id,
             text=text[pos : pos + 1900],
             disable_web_page_preview=True,
+            reply_markup=kb if pos+1900 >= len(text) else None,
             **topic
         )
     raise ApplicationHandlerStop

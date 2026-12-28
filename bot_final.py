@@ -31,6 +31,7 @@ from telegram.ext import (
     filters,
 )
 
+import command_menu as cm
 import alerts
 import career
 import panel
@@ -58,7 +59,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logging.getLogger("httpx").setLevel(logging.WARNING)
 SIZE = 5
 MENU = "Send a title or choose a category."
-HELP = """Multi Bot
+HELP = """FindBuddy
+/commands · Browse tools and open a menu
 /start or /menu · Choose a section
 /videos · Search your channels and online sources
 /study · Topic notes, books, videos and papers
@@ -74,8 +76,9 @@ Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Ad
 
 /channel name searches connected channels only in private chat.
 /online name searches the web sources only.
-/random picks a video. /popular shows Archive titles.
-/videos opens all categories. /id shows your user ID.
+/random and /popular · Choose Browse or search by title.
+/videos opens categories. /id shows your user ID.
+/dl · Choose Download from link and reply to the prompt. /cancel closes a prompt.
 /support · Choose whether to share your first name, then describe the problem. Direct /support text hides your name. /paysupport · Star payments.
 
 Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
@@ -304,6 +307,13 @@ async def command(update, ctx):
     name = ALIASES.get(name, name)
     state = hub.state_for(update, ctx)
     term = " ".join(update.message.text.split()[1:])
+    if not term and name in cm.CAT:
+        return await cm.category(update, ctx, name)
+    if not term and update.effective_chat.type != "private" and name in (
+        "jobs","govt","private","chat","exit","block","report",
+        "support","media","terms","paysupport","study","id",
+    ):
+        return await cm.send(update, ctx, "Open this section in your private chat.", cm.private_link(ctx.bot))
     if name == "jobprofile":
         await prefs.begin(update, ctx, edit)
         return
@@ -361,16 +371,15 @@ async def command(update, ctx):
             "Link payment records include your Telegram ID, transaction ID and status. This code does not archive chat bodies or media. Media can identify you. Use /exit to leave. Search terms in other sections can go to external services.\n\n"
             "Jobs · With your permission we store work status, field and education choices with your Telegram ID to reorder vacancies. These choices stay on the bot server until you update or delete them. An optional date of birth and location are stored only for job matching. Skip only records your opt-out. Use /jobprofile to manage preferences.\n\n"
             "The first private interaction recorded after visitor alerts are enabled sends an anonymous notification to the operator. A coded identifier is kept to avoid repeat alerts. Alerts omit names, Telegram IDs and message content.\n\n"
-            "For help or a manual data deletion request, use /support in private. The operator receives your message, Telegram ID, topic and time in a private group with the bot. You can choose to include your Telegram first name. For known under-18 accounts it stays hidden. Ticket status, routing IDs and timestamps expire after 7 days per message and are removed at startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars."
+            "For help or a manual data deletion request, use /support in private. The operator receives your message, Telegram ID, topic and time in a private group with the bot. You can choose to include your Telegram first name. For known under-18 accounts it stays hidden. Ticket status, routing IDs and timestamps expire after 7 days per message and are removed at startup or the next support exchange. Telegram may retain messages. Use /paysupport for Stars.",
+            reply_markup=cm.nav("support", "alerts", "jobprofile", "terms"),
         )
     elif name == "about":
-        await update.message.reply_text(ABOUT)
+        await update.message.reply_text(ABOUT, reply_markup=cm.nav("help", "privacy"))
     elif name == "id":
-        await update.message.reply_text(f"Your ID: {update.effective_user.id}")
+        await update.message.reply_text(f"Your ID: {update.effective_user.id}", reply_markup=cm.nav("privacy", "support"))
     elif name == "remove":
         await channel.remove(update, ctx)
-    elif name == "find" and not term:
-        await update.message.reply_text("Try /find Planet Earth or send a title.")
     else:
         state.clear()
         state["mode"] = "videos"
@@ -392,19 +401,9 @@ async def on_text(update, ctx):
     mode = state.get("mode", "home")
     # Telegram can mark a pasted command as PRE/CODE instead of BOT_COMMAND.
     head = update.message.text.split()[0].lower()
-    if head in (
-        "/jobs",
-        "/govt",
-        "/private",
-        "/find",
-        "/videos",
-        "/jobprofile",
-        "/job",
-        "/sarkari",
-        "/movie",
-        "/movies",
-        "/all",
-    ):
+    cmd, _, target = head.partition("@")
+    if (cmd.startswith("/") and target in ("",ctx.bot.username.lower()) and
+        ALIASES.get(cmd[1:],cmd[1:]) in (*cm.CAT, "jobs","govt","private","videos","jobprofile")):
         await command(update, ctx)
         return
     # After one /dl, the owner's pasted links are downloaded.
@@ -653,7 +652,7 @@ async def on_callback(update, ctx):
         if (
             action == "cat"
             and len(parts) == 2
-            and parts[1] in (*src.TYPES, "random", "popular", "channel")
+            and parts[1] in (*src.TYPES, "random", "popular", "channel", "online")
         ):
             await run_search(update, ctx, parts[1], msg=q.message)
         return
@@ -798,7 +797,7 @@ async def start(app):
         )
     try:
         await app.bot.set_my_commands(
-            [BotCommand(k, v) for k, v in COMMANDS.items()]
+            [BotCommand("commands", "Browse command menus")] + [BotCommand(k, v) for k, v in COMMANDS.items()]
             + [BotCommand(k,label) for k,label in (("alerts","Choose notifications"),("saved","Saved jobs"),("jobfilters","Job filters"),("match","Chat interests and language"),("dl","Download a supported video in private"))]
         )
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
@@ -908,9 +907,14 @@ def build(token, request=None):
     dm=filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE
     app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=dm))
     app.add_handler(CallbackQueryHandler(panel.confirm, pattern=r"^cast:(?:send|cancel):[a-f0-9]{12}$"))
-    app.add_handler(CommandHandler(["match","quality","history"],extras.settings,filters=dm))
-    app.add_handler(CallbackQueryHandler(extras.settings, pattern=r"^pref:(?:match|language|interest|quality|history):[a-zA-Z0-9]+$"))
-    app.add_handler(CommandHandler("audio",extras.audio,filters=filters.UpdateType.MESSAGE))
+    # Only quality crosses chat boundaries. Handle it before support and chat relays.
+    quality_chats = filters.ChatType.PRIVATE | filters.ChatType.GROUPS
+    app.add_handler(CommandHandler("quality", extras.quality,
+        filters=filters.UpdateType.MESSAGE & quality_chats), group=-8)
+    app.add_handler(CallbackQueryHandler(extras.quality, pattern=r"^pref:quality:"), group=-8)
+    app.add_handler(CommandHandler(["match","history"],extras.settings,filters=dm))
+    app.add_handler(CallbackQueryHandler(extras.settings, pattern=r"^pref:(?:match|language|interest|history):[a-zA-Z0-9]+$"))
+    cm.register(app)
     app.add_handler(CommandHandler(["saved","alerts","jobfilters"],career.handle,filters=dm))
     app.add_handler(CallbackQueryHandler(career.handle,pattern=r"^(?:career:(?:saved|alerts|filters|reset|off|(?:view|remove|level|pay|due|jobs|news):[a-zA-Z0-9]+)|alert:off)$"))
     # Handle topic requests before support, private ones after the chat guard.
@@ -970,13 +974,7 @@ def build(token, request=None):
             [*COMMANDS, *ALIASES, "remove"], command, filters=filters.UpdateType.MESSAGE
         )
     )
-    app.add_handler(
-        CommandHandler("reels", reels.show, filters=filters.UpdateType.MESSAGE)
-    )
     app.add_handler(CallbackQueryHandler(reels.callback, pattern=r"^reel:"))
-    app.add_handler(
-        CommandHandler("dl", download.start, filters=filters.UpdateType.MESSAGE)
-    )
     app.add_handler(
         CommandHandler("summary", summary.start, filters=filters.UpdateType.MESSAGE)
     )

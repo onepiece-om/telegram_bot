@@ -745,7 +745,7 @@ class Room:
 
     async def media(self, p, action):
         if not self.adult_pair(p):
-            await self.say(p.uid, safety.LOCKED)
+            await self.say(p.uid, safety.LOCKED, controls(p))
             return
         q = self.users[p.peer]
         remaining = seconds_left(p)
@@ -1020,7 +1020,7 @@ class Room:
         elif uid in self.last and self.last[uid][1] == sid:
             target = self.last[uid][0]
         else:
-            await self.say(uid, "That match is no longer available.")
+            await self.say(uid, "That match is no longer available.", controls(p) if p and p.phase=="active" else hub.home()[1])
             return
         with self.db:
             self.db.execute(
@@ -1057,6 +1057,10 @@ class Room:
         if uid not in channel.ADMINS:
             await self.say(uid, "Admin access required.")
             return
+        import command_menu as cm
+        if not arg and act in cm.GUIDES:
+            await self.say(uid, cm.GUIDES[act], cm.nav("reports", "ban", "unban", "resolve"))
+            return
         if act == "reports":
             rows = self.db.execute(
                 "SELECT id,subject,reason,created FROM chat_reports WHERE resolved=0 ORDER BY id DESC LIMIT 15"
@@ -1064,7 +1068,7 @@ class Room:
             text = "Open reports · newest 15\n" + "\n".join(
                 f"#{i} · user {s} · {r} · {d} UTC" for i, s, r, d in rows
             )
-            await self.say(uid, text if rows else "No open reports.")
+            await self.say(uid, text if rows else "No open reports.", cm.nav("ban","unban","resolve"))
             return
         if not arg.isdecimal() or len(arg) > 18 or not int(arg):
             await self.say(
@@ -1210,7 +1214,7 @@ class Room:
             )
             return True
         if not p or p.sid != sid:
-            await self.say(uid, "This chat control expired.")
+            await self.say(uid, "This chat control expired.", hub.home()[1])
             return True
         if act in ("exit", "stop", "start", "menu"):
             await self.leave(uid)
@@ -1248,7 +1252,7 @@ class Room:
         elif query and p.phase == "active" and act.startswith("quick"):
             await self.quick(p, act)
         elif query or act:
-            await self.say(uid, "This action is unavailable. Use /exit to leave.")
+            await self.say(uid, "This action is unavailable. Use /exit to leave.", cancel(p.sid))
         elif p.phase == "active":
             await self.relay(p, msg)
         elif (

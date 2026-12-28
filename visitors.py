@@ -133,6 +133,8 @@ async def worker(app):
 
 
 async def preview(update, ctx):
+    import command_menu as cm
+    kb = cm.nav("group", "dashboard")
     msg = update.message
     if (
         not msg
@@ -150,13 +152,13 @@ async def preview(update, ctx):
         or not await support.private_pair(ctx, chat)
         or support.inbox_id(ctx) != chat
     ):
-        await msg.reply_text("Cannot verify the private support group. Check /group.")
+        await msg.reply_text("Cannot verify the private support group. Check /group.", reply_markup=kb)
         return
     try:
         await support.send(
             ctx.bot, chat, f"{ALERT} · TEST\nTest only. Visitor count unchanged."
         )
     except TelegramError:
-        await msg.reply_text("Test delivery failed. Check group permissions.")
+        await msg.reply_text("Test delivery failed. Check group permissions.", reply_markup=kb)
         return
-    await msg.reply_text("Test alert sent to the private support group.")
+    await msg.reply_text("Test alert sent to the private support group.", reply_markup=kb)

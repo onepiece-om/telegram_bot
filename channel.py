@@ -202,7 +202,8 @@ async def remove(update, ctx):
     try:
         cid, pid = map(int, ctx.args)
     except ValueError:
-        await update.message.reply_text("Use /remove -1001234567890 42")
+        import command_menu as cm
+        await update.message.reply_text("Use /remove -1001234567890 42",reply_markup=cm.nav("videos","reports"))
         return
     removed = forget(ctx.bot_data["db"], cid, pid)
     await update.message.reply_text(
