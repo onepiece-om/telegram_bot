@@ -112,10 +112,11 @@ class SarkariTest(unittest.IsolatedAsyncioTestCase):
             _, menu = await client.tap("hub:govt")
             self.assertIn("browse:sr", str(menu))
             _, listing = await client.tap("browse:sr")
-            self.assertIn("2 matches", listing["text"])
+            self.assertIn("1 match", listing["text"])
+            self.assertNotIn("RRB Group D", listing["text"])
             _, listing = await client.message("/govt sr BPSC")
             self.assertIn("1 match", listing["text"])
-            self.assertEqual(mock.await_count, 1)
+            self.assertEqual(mock.await_count, 2)
             self.assertNotIn("url", str(listing["reply_markup"]))
             _, info = await client.tap(client.job_button(listing, "1"))
             self.assertIn("Civil Engineering", info["text"])
@@ -217,6 +218,10 @@ class RailTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.asyncTearDown)
 
         async def page(session, url):
+            if "bpsc-aedo" in url:
+                return """<h1>BPSC AEDO Online Form 2026</h1>
+                <h4>Important Dates</h4><li>Start Date : 10 December 2026</li>
+                <li>Last Date : 31 December 2026</li>"""
             return self.index if url == sr.INDEX else self.detail
 
         with (
@@ -230,19 +235,16 @@ class RailTest(unittest.IsolatedAsyncioTestCase):
             ):
                 _, listing = await event()
                 self.assertIn("Boards + Sarkari Result", listing["text"])
-                self.assertIn("RRB Group D", listing["text"])
-                self.assertIn("Upcoming", listing["text"])
+                self.assertNotIn("RRB Group D Online Form", listing["text"])
+                self.assertNotIn("Upcoming", listing["text"])
                 self.assertNotIn("IBPS", listing["text"])
-            _, info = await client.tap(client.job_button(listing, "1"))
-            for field in (
-                "18 to 33",
-                "₹ 500",
-                "Class 10",
-                "CEN 09/2026",
-                "not open yet",
-            ):
-                self.assertIn(field, info["text"])
-            self.assertNotIn("url", str(info["reply_markup"]))
+                self.assertNotIn(":open:", str(listing["reply_markup"]))
+            # The parser still understands notices, but they are not openings.
+            job = sr.listings(self.index)[0]
+            sr.details(self.detail, job)
+            for field in ("18 to 33", "₹ 500", "Class 10", "CEN 09/2026"):
+                self.assertIn(field, sr.render(job))
+            self.assertFalse(job.can_apply())
             _, listing = await client.message("/govt AEDO")
             self.assertIn("BPSC AEDO", listing["text"])
             self.assertNotIn("RRB Group D", listing["text"])
@@ -280,7 +282,8 @@ class RailTest(unittest.IsolatedAsyncioTestCase):
             for query in ("RRB Group D", "AEDO"):
                 hits, failed, total = await v.search(None, {}, "sr", query, None)
                 res = job_ui.Results(1, 1, "sr", query, hits, failed, total, 999, "abc")
-                self.assertIn("Offline reference", res.listing(0)[0])
+                self.assertNotIn("Offline reference", res.listing(0)[0])
+                self.assertNotIn(":open:", str(res.listing(0)[1]))
                 info, buttons = await res.details(None, 0, 0)
                 self.assertIn("25 Dec 2026", info)
                 self.assertNotIn("url", str(buttons.to_dict()))

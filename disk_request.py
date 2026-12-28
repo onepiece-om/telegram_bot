@@ -218,7 +218,6 @@ async def receive(update, ctx):
                 chat_id=chat,
                 **topic,
                 **{kind: fid},
-                caption="From @" + TARGET + " · Expires in 10 minutes."
             )
         except TelegramError:
             await edit(ctx, record, "Telegram could not deliver the video.")

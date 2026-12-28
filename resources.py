@@ -58,7 +58,8 @@ def jobs_menu():
             [
                 [btn("Government Jobs", "govt")],
                 [btn("Private Jobs", "private")],
-                [btn("Job profile", "jobprofile")],
+                [B("Saved jobs",callback_data="career:saved"),B("Job alerts",callback_data="career:alerts")],
+                [B("Pay · Experience · Location",callback_data="career:filters")],
                 [btn("Main menu", "home")],
             ]
         ),
@@ -72,20 +73,20 @@ def browse(label, key):
 def govt_menu(scope):
     rows = {
         "govt": [
-            [browse("All government listings", "allgovt")],
-            [browse("SarkariExam · Latest jobs", "sr")],
+            [browse("Current government openings", "allgovt")],
+            [browse("SarkariExam · Current openings", "sr")],
             [browse("Results", "results"), browse("Admit cards", "admit")],
             [browse("Answer keys", "keys"), browse("Exam notices", "exams")],
             [btn("Bihar Govt", "bihar"), btn("Central Govt", "central")],
             [browse("Railways", "rrb"), browse("Banking", "ibps")],
         ],
         "central": [
-            [browse("All central listings", "central")],
+            [browse("Current central openings", "central")],
             [browse("SSC", "ssc"), browse("UPSC", "upsc")],
             [browse("Railways", "rrb"), browse("Banking", "ibps")],
         ],
         "bihar": [
-            [browse("All Bihar listings", "bihar")],
+            [browse("Current Bihar openings", "bihar")],
             [browse("BPSC", "bpsc"), browse("BSSC", "bssc")],
             [browse("BTSC", "btsc"), browse("Patna", "patna")],
         ],
@@ -106,7 +107,7 @@ def govt_menu(scope):
 def private_menu():
     return "Private Jobs\nRole aur city bhejein, jaise Sales in Patna.", K(
         [
-            [browse("All private listings", "allprivate")],
+            [browse("Current private openings", "allprivate")],
             [browse("Fresher", "fresher"), browse("Work from home", "remote")],
             [browse("Internships", "intern")],
             back("jobs"),

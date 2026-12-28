@@ -65,7 +65,7 @@ class DiskTest(unittest.IsolatedAsyncioTestCase):
         if text:
             data["text"] = text
             if text.startswith("/"):
-                data["entities"] = [{"type": "bot_command", "offset": 0, "length": 3}]
+                data["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
         update = Update.de_json({"update_id": 15, "message": data}, self.app.bot)
         await self.app.process_update(update)
         while self.bg:
@@ -73,7 +73,12 @@ class DiskTest(unittest.IsolatedAsyncioTestCase):
         return self.net.calls[-1]
 
     async def prompt(self, topic=None):
-        _, args = await self.dispatch("/dl " + URL, topic)
+        before = len(self.net.calls)
+        await self.dispatch("/dl " + URL, topic)
+        self.assertFalse(any(n.startswith("send") for n, _ in self.net.calls[before:]))
+        # Simulate an existing prompt from before the video-only upgrade.
+        await di.prompt(self.ctx, GROUP["id"] if topic else 15, {"message_thread_id":topic}, URL)
+        _, args = self.net.calls[-1]
         self.assertTrue(args["text"].startswith(di.PROMPT), args)
         self.assertEqual(args["reply_markup"]["inline_keyboard"][0][0]["url"], URL)
         ref = self.db.execute(
@@ -117,9 +122,9 @@ class DiskTest(unittest.IsolatedAsyncioTestCase):
             ("sendVideo", 7, GROUP["id"]),
         )
         self.net.count = 3
-        _, denied = await self.dispatch("/dl " + URL, 7)
-        self.assertIn("private", denied["text"])
-        self.assertNotIn("reply_markup", denied)
+        before = len(self.net.calls)
+        await self.dispatch("/dl " + URL, 7)
+        self.assertFalse(any(n.startswith("send") for n, _ in self.net.calls[before:]))
         await self.prompt()
         self.assertEqual(sum(name == "sendVideo" for name, _ in self.net.calls), 1)
 
@@ -214,7 +219,9 @@ class Resolver(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        async def send(ctx, chat, topic, path, caption):
+        async def send(ctx, chat, topic, path, caption, *, video_only):
+            self.assertIsNone(caption)
+            self.assertTrue(video_only)
             self.assertEqual(path.read_bytes(), b"sample")
             return NS(message_id=25)
 
@@ -229,4 +236,4 @@ class Resolver(unittest.IsolatedAsyncioTestCase):
             await dl.job(ctx, 15, {}, URL, True)
             upload.assert_awaited_once()
             generic.assert_not_called()
-            self.assertIn(di.PROMPT, bot.send_message.await_args.kwargs["text"])
+            bot.send_message.assert_not_called()

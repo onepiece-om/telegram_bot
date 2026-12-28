@@ -107,7 +107,7 @@ class DownloadTest(unittest.IsolatedAsyncioTestCase):
                               (1, "https://example.com/a.zip"), (1, video)):
                 await download.start(update(user, url), ctx)
         self.assertEqual(made, [(2, False), (1, True), (1, True)])
-        self.assertIn("10 min", send.await_args_list[1].kwargs["text"])
+        self.assertIn("10 min", send.await_args_list[0].kwargs["text"])
 
     def test_only_listed_sites(self):
         self.assertTrue(download.allowed_site("https://www.instagram.com/reel/x/"))

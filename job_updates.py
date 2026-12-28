@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 from telegram import MessageOriginChannel
 
 import sarkari as sr
+import openings
 import vacancies as v
 
 HANDLE = "sarkariresulinfo"
@@ -386,11 +387,14 @@ async def sync(session, db, cache):
 
 async def loop(data):
     while True:
+        started = time.monotonic()
         try:
             await sync(data["session"], data["db"], data["feed_cache"])
+            await openings.current(data["session"], data["feed_cache"],
+                                   stored(data["db"], "job"), background=True)
         except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
             LOG.warning("Job refresh skipped (%s)", type(exc).__name__)
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(max(1, INTERVAL - (time.monotonic() - started)))
 
 
 def choose(mode, query):
@@ -503,6 +507,9 @@ async def ingest(update, ctx):
             reply = "Deadline passed. This vacancy is excluded from search."
         else:
             reply = "Updated · " + TYPES.get(job.kind, "Jobs") + "\n" + job.title
+        if job and job.kind == "job" and not openings.active(job) and not (job.end and job.end < v.today()):
+            await m.reply_text("Saved for checking. This opening is not confirmed yet.")
+            return True
         if job and (not job.end or job.end >= v.today()):
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 

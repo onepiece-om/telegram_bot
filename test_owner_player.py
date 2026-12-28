@@ -211,13 +211,10 @@ class OwnerPlayer(unittest.IsolatedAsyncioTestCase):
         ) as send, patch.object(
             d, "media", side_effect=d.NoPlayer("no player")
         ) as extract:
-            for slug, expected in [
-                ("public", "10 minutes"),
-                ("app", "DiskWala share page"),
-                ("denied", "403"),
-                ("message", "instead of a file"),
-            ]:
+            for slug in ("public", "app", "denied", "message"):
                 await d.job(ctx, 1, {}, root + slug, True)
-                self.assertIn(expected, ctx.bot.send_message.await_args.kwargs["text"])
+            ctx.bot.send_message.assert_not_called()
             self.assertEqual(send.await_count, 1)
-            self.assertEqual(extract.await_count, 1)
+            self.assertIsNone(send.await_args.args[4])
+            self.assertTrue(send.await_args.kwargs["video_only"])
+            extract.assert_not_called()

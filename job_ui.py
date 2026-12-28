@@ -13,6 +13,8 @@ from telegram import MessageEntity, InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
 
 import job_profile as prefs
+import openings
+import career
 import job_updates as ju
 import resources as r
 import sarkari
@@ -21,7 +23,7 @@ import vacancies as v
 PAGE = 5
 NAMES = {
     **ju.TYPES,
-    "sr": "SarkariExam + Sarkari Result · Latest Jobs",
+    "sr": "SarkariExam + Sarkari Result",
     "govt": "Government",
     "central": "Central Govt",
     "bihar": "Bihar Govt",
@@ -198,11 +200,14 @@ class Results:
     total: int
     until: float
     token: str
+    incomplete: bool = False
     reasons: tuple = ()
     profile: tuple | None = None
     born: object = None
     place: tuple | None = None
     saved: dict = field(default_factory=dict)
+
+    filtering: tuple = ()
 
     def checks(self, j):
         lines = prefs.checks(j, self.profile, self.born, self.saved.get(j.detail_url))
@@ -214,46 +219,43 @@ class Results:
         return B(label, callback_data=f"job:{self.token}:{action}:{index}:{part}")
 
     def listing(self, page):
+        if self.mode not in ju.TYPES and any(not openings.active(j) for j in self.hits):
+            return "Openings have changed. Tap Refresh for current jobs.", K(
+                [[self.button("Refresh", "refresh")], r.back("jobs")]
+            )
         total = len(self.hits)
         pages = max(1, (total + PAGE - 1) // PAGE)
         page = max(0, min(page, pages - 1))
-        query = display(self.query) if self.query else "All listings"
-        lines = [f"{NAMES[self.mode]} · {query}"]
-        if self.reasons:
-            lines.append(
-                "Aapke liye behtar matching jobs sabse upar rakhi hain 👇"
-                if any(self.reasons)
-                else "Abhi apply wali jobs sabse upar rakhi hain 👇"
-            )
-        if self.profile and self.profile[0] and not self.born:
-            lines.append("🎂 Age match ke liye /jobprofile mein date of birth add kijiye.")
-        if self.profile and self.profile[0] and not self.place:
-            lines.append("📍 Apne state ki jobs upar dekhne ke liye /jobprofile mein location add kijiye.")
+        vacancies = self.mode not in ju.TYPES
+        lines = [NAMES[self.mode] + (" · Current openings" if vacancies else "")
+                 + (" · " + display(self.query) if self.query else "")]
+        if self.filtering and self.filtering != (0,"any",""):
+            pay,level,place=self.filtering
+            lines.append(f"₹{pay:,}+ / month · {level} · {place or 'Anywhere'} · /jobfilters reset")
+        if self.reasons and any(self.reasons):
+            lines.append("★ Profile matches first")
         combined = self.mode in v.SCOPE and v.topic(self.query)
         if combined:
             lines.append("Boards + Sarkari Result")
         rows = []
         if total:
-            if all(j.reference_date for j in self.hits):
-                lines.append("Live search unavailable. Saved reference only.")
-            else:
-                lines.append(
-                    f"{total} {'match' if total == 1 else 'matches'} · Page {page + 1}/{pages}"
-                )
+            lines.append(
+                f"{total} {'match' if total == 1 else 'matches'} · Page {page + 1}/{pages}"
+            )
             choices = []
             for i in range(page * PAGE, min(total, (page + 1) * PAGE)):
                 j = self.hits[i]
                 label = f"{i + 1}. {r.short(display(j.title), 78)}"
                 tags = [j.employer, r.short(j.location, 52)]
-                if prefs.stage(j) == 0:
-                    tags.insert(0, "🟢 Abhi apply kar sakte hain")
+                if vacancies:
+                    tags.insert(0, "🟢 Open")
+                    if j.detail_url and not j.can_apply():
+                        tags.append("Check official portal")
+                    if self.reasons and self.reasons[i]:
+                        label += " ★"
                 if j.fields.get("Total posts"):
                     tags.append(display(j.fields["Total posts"]) + " posts")
-                if j.reference_date:
-                    tags.append(
-                        "Offline reference · " + j.reference_date.strftime("%d %b %Y")
-                    )
-                elif j.cached:
+                if j.cached:
                     tags.append("Cached · up to 24h old")
                 if j.kind != "job":
                     tags.append(ju.TYPES[j.kind])
@@ -261,19 +263,6 @@ class Results:
                         tags.append(j.posted.strftime("%d %b %Y"))
                 elif j.end:
                     tags.append("Last date " + j.end.strftime("%d %b %Y"))
-                if j.kind == "job" and j.detail_url:
-                    if not j.end and not j.reference_date:
-                        tags.append(
-                            "Upcoming · dates pending"
-                            if j.upcoming
-                            else "Dates unconfirmed"
-                        )
-                elif j.kind == "job" and not j.can_apply():
-                    tags.append(
-                        "Opens " + j.start.strftime("%d %b")
-                        if j.start and j.start > v.today()
-                        else "Notice only"
-                    )
                 lines.extend(["", label, display(" · ".join(t for t in tags if t))])
                 lines.extend(self.checks(j))
                 choices.append(self.button(str(i + 1), "open", i))
@@ -285,12 +274,15 @@ class Results:
                 nav.append(self.button("Next ›", "page", page + 1))
             if nav:
                 rows.append(nav)
-        elif len(self.failed) == self.total:
+        elif self.failed and len(self.failed) == self.total:
             lines.append("Sources unavailable. Please retry later.")
         else:
             lines.append(
-                "No match in the listings checked. Try fewer words or a different location."
+                "No match among confirmed current openings. Try another role or location."
+                if vacancies else "No matching notices. Try fewer words."
             )
+        if self.incomplete:
+            lines.append("Some application dates could not be checked. Tap Refresh to retry.")
         if self.failed:
             lines.append(
                 "\nUnavailable · "
@@ -390,6 +382,10 @@ class Results:
                 ju.remember(db, j)
             if j.end and j.end < v.today():
                 return "Application deadline passed. Refresh the results.", K(
+                    [[self.button("Refresh", "refresh")], r.back("jobs")]
+                )
+            if j.upcoming or (j.start and j.start > v.today()):
+                return "Applications are not open yet. Refresh the results.", K(
                     [[self.button("Refresh", "refresh")], r.back("jobs")]
                 )
             return self.notice(j, i, part)
@@ -534,7 +530,9 @@ class Results:
             rows.append(tabs)
         if prefs.is_opening(j):
             rows.append([self.button("📄 Documents", "docs", i)])
-        if j.can_apply():
+        if openings.active(j):
+            rows.append([self.button("⭐ Save job","save",i)])
+        if j.can_apply() and (v.safe_url(j.apply,j.govt) or (j.govt and j.apply in {portal[2] for portal in sarkari.PORTALS})):
             rows.append([B("Apply on website ↗", url=j.apply)])
         rows.append(
             [self.button("‹ Results", "page", i // PAGE), r.btn("Main menu", "home")]
@@ -606,8 +604,13 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
     else:
         hits, missing, total = await v.search(session, cache, mode, query, r.request)
     hits, missing, total = ju.augment(db, mode, query, hits, missing, total)
+    incomplete = False
+    if mode not in ju.TYPES:
+        hits, incomplete = await openings.current(session, cache, hits, refresh=refresh)
     reasons = ()
     if mode not in ju.TYPES and prefs.valid(update):
+        selected = career.filters(db,update.effective_user.id)
+        hits=[j for j in hits if career.accepts(j,selected)]
         hits, reasons = prefs.rank(
             db,
             hits,
@@ -617,7 +620,9 @@ async def run(update, ctx, mode, query, edit, msg=None, refresh=False):
         )
     res = register(update, ctx, mode, query, hits, missing, total)
     res.reasons = reasons
+    res.incomplete = incomplete
     if mode not in ju.TYPES and prefs.valid(update):
+        res.filtering=selected
         res.profile = prefs.get(update, ctx)
         res.born = prefs.get_dob(db, ctx.bot.id, update.effective_user.id)
         res.place = prefs.get_place(db, ctx.bot.id, update.effective_user.id)
@@ -656,11 +661,17 @@ async def callback(update, ctx, parts, edit):
         return
     action = parts[2]
     i, part = map(int, parts[3:])
+    if action=="save" and i<len(res.hits):
+        return await q.answer(career.save(ctx.bot_data["db"],res.owner,res.hits[i]),show_alert=True)
     await q.answer()
     ctx.user_data["flow"] = {"mode": res.mode}
     if action == "sr" and res.mode in v.SCOPE:
         await run(update, ctx, "sr", res.query, edit, q.message)
     elif action == "refresh":
+        await run(update, ctx, res.mode, res.query, edit, q.message, True)
+    elif res.mode not in ju.TYPES and any(not openings.active(j) for j in res.hits):
+        # Old buttons have positional IDs. Never shift them onto another vacancy.
+        ctx.bot_data["job_results"].pop(res.token, None)
         await run(update, ctx, res.mode, res.query, edit, q.message, True)
     elif action == "page":
         await edit(q.message, *res.listing(i))

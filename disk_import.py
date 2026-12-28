@@ -133,7 +133,6 @@ async def replay(ctx, chat, topic, ref):
             chat_id=chat,
             **topic,
             **{kind: fid},
-            caption="Your saved copy · This message expires in 10 minutes."
         )
     except BadRequest as exc:
         if not any(

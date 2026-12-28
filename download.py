@@ -27,6 +27,9 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 import reels
+import extras
+import panel
+import reel_text
 import disk_import
 import disk_request
 
@@ -342,7 +345,7 @@ def command(url, folder, owner, cookies=None, info=None):
         "--max-filesize", str(limit), "--socket-timeout", "30",
         "--concurrent-fragments", "4",
         "-f", f"bv*{video}+ba{audio}/b{whole}/wv*+wa/w",
-        "-S", "res:480,vcodec:h264,acodec:aac",
+        "-S", f"res:{extras.QUALITY.get()},vcodec:h264,acodec:aac",
         "--merge-output-format", "mp4", "--remux-video", "mkv>mp4/mov>mp4",
         # Prints the finished file's path, and keeps the notice about skipped files.
         "--print", "after_move:filepath", "--no-quiet",
@@ -362,8 +365,8 @@ def command(url, folder, owner, cookies=None, info=None):
     if cookies:
         args += ["--cookies", cookies]
     if info:
-        # The title and description, to write under the video.
-        args += ["--print-to-file", "after_move:%(title|)s\n\n%(description|)s", info]
+        # Instagram supplies its original post caption in the description.
+        args += ["--print-to-file", "after_move:%(description|)s", info]
     return args + ["--", url]
 
 
@@ -408,15 +411,6 @@ def reason(error):
     return next((say for key, say in REASONS if key in text), "Could not download this link.")
 
 
-def caption(text):
-    """Fit Telegram's limit of 1024, which counts an emoji as two."""
-    text = text.strip()
-    data = text.encode("utf-16-le")
-    if len(data) > 2048:
-        text = data[:2046].decode("utf-16-le", "ignore").rstrip() + "…"
-    return text
-
-
 async def media(url, folder, owner=True, note=None):
     """Video or audio from a web page, using yt-dlp without the bot's secrets."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
@@ -428,7 +422,7 @@ async def media(url, folder, owner=True, note=None):
             cookies = shutil.copy(COOKIES, Path(private) / "cookies.txt")
         info = Path(private) / "info.txt"
         proc = await asyncio.create_subprocess_exec(
-            *command(url, folder, owner, cookies, str(info)),
+            *command(url, folder, owner, cookies, str(info) if note is not None and reel_text.instagram(url) else None),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
@@ -441,7 +435,7 @@ async def media(url, folder, owner=True, note=None):
                 proc.kill()
                 await proc.wait()
         if note is not None and info.is_file():
-            note["caption"] = caption(info.read_text("utf-8", "replace"))
+            note["caption"] = info.read_text("utf-8", "replace").strip()[:8000]
     if proc.returncode:
         lines = err.decode("utf-8", "replace").splitlines()
         error = "\n".join(x for x in lines if x.startswith("ERROR")) or "\n".join(lines[-3:])
@@ -492,10 +486,12 @@ async def details(path):
     return found
 
 
-async def upload(ctx, chat, topic, path, text=None):
+async def upload(ctx, chat, topic, path, text=None, *, video_only=False):
     options = dict(chat_id=chat, filename=path.name, read_timeout=TIMEOUT,
                    write_timeout=TIMEOUT, **topic)
-    if text:
+    if video_only:
+        options["filename"] = "video.mp4"
+    elif text:
         options["caption"] = text
     video = await details(path) if path.suffix.lower() == ".mp4" else None
     if LOCAL:
@@ -509,7 +505,10 @@ async def upload(ctx, chat, topic, path, text=None):
                     video=path if LOCAL else f, supports_streaming=True, **video, **options
                 )
         except BadRequest:
-            pass  # Telegram refused it as a video, so send it as a file.
+            if video_only:
+                raise
+    if video_only:
+        raise Failed("No playable MP4 video was found.")
     if LOCAL:
         return await ctx.bot.send_document(document=path, **options)
     with path.open("rb") as f:
@@ -589,6 +588,7 @@ async def worker(app):
         try:
             await expire(app.bot, app.bot_data["db"])
             disk_import.prune(app.bot_data["db"])
+            reel_text.prune(app.bot_data)
             await disk_request.timeout(app)
         except Exception as err:  # noqa: BLE001
             LOG.warning("File cleanup failed (%s)", type(err).__name__)
@@ -597,7 +597,14 @@ async def worker(app):
 
 async def job(ctx, chat, topic, url, owner=True):
     limit = LIMIT if owner else PUBLIC_LIMIT
+    disk = owner and diskwala(url)
+    ig = reel_text.instagram(url)
     async def say(text):
+        if disk:
+            panel.error(ctx.bot_data,ctx.bot.id,"DiskWala unavailable")
+            LOG.warning("DiskWala download unavailable")
+            return
+        if "boot" in ctx.bot_data:panel.error(ctx.bot_data,ctx.bot.id,"Media download failed")
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
     async with BUSY:
@@ -632,14 +639,20 @@ async def job(ctx, chat, topic, url, owner=True):
                     path = await embedded_file(session, hint["frame"], folder)
                 if owner and path is None and diskwala(url) and hint.get("download"):
                     path = await direct(session, hint["download"], folder, video_only=True)
-                if share and path is None:
+                if disk and path is None:
                     # The official app page can embed an unrelated tutorial or ad.
                     # Never give that page to a generic video extractor.
-                    await disk_import.prompt(ctx, chat, topic, url)
+                    panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video")
+                    LOG.info("DiskWala did not supply a public video")
                     return
                 if path is None:
                     try:
-                        path = await media(url, folder, owner, note)
+                        quality=ctx.bot_data.get("quality",480) if owner else 480
+                        token=extras.QUALITY.set(quality)
+                        try:
+                            path = await media(url, folder, owner, note)
+                        finally:
+                            extras.QUALITY.reset(token)
                     except NoPlayer as exc:
                         if owner and hint.get("frame"):
                             path = await embedded_file(session, hint["frame"], folder)
@@ -649,9 +662,15 @@ async def job(ctx, chat, topic, url, owner=True):
                     raise TooBig
                 if share and not await disk_import.safe(ctx, chat, topic):
                     return
-                sent = await upload(ctx, chat, topic, path, note.get("caption"))
+                if ig or disk:
+                    sent = await upload(ctx, chat, topic, path, None, video_only=True)
+                else:
+                    sent = await upload(ctx, chat, topic, path, None)
+                if owner and ctx.bot_data.get("support_owner") and "boot" in ctx.bot_data:
+                    extras.record(ctx,url,"Video")
+                if ig:
+                    reel_text.save(ctx.bot_data, chat, topic, sent.message_id, note.get("caption"), KEEP)
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
-                await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
         except Failed as err:
             msg = str(err)
             if owner and diskwala(url) and not msg.startswith("DiskWala"):
@@ -717,24 +736,19 @@ async def start(update, ctx):
             text = "Auto download is on. Just paste a link. Send /dl off to stop."
     elif not owner and not allowed_site(url):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
-    elif owner and disk_import.digest(url):
-        # App links get one final result instead of a series of status messages.
-        if not BUSY.locked():
-            ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
-            return
-        text = "One download is already running. Try again when it finishes."
-    elif not await public(url):
+    elif not (owner and disk_import.digest(url)) and not await public(url):
         text = "That link is not a public web address."
     elif BUSY.locked():
         text = "One download is already running. Try again when it finishes."
     elif not owner and (left := wait_left(ctx.bot_data["db"], update.effective_user.id)):
         text = f"One video every 10 minutes. Try again in {math.ceil(left / 60)} min."
     else:
-        text = "Downloading…"
-    await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
-    if text == "Downloading…":
-        # Runs in the background so other users are not kept waiting.
+        if owner and "boot" in ctx.bot_data:
+            ctx.bot_data["quality"]=int(extras.get(ctx.bot_data["db"],ctx.bot_data["support_owner"],"quality","480"))
         ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
+        return
+    if not (owner and diskwala(url)):
+        await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
 
 
 async def pasted(update, ctx):

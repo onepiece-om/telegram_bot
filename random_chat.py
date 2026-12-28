@@ -17,6 +17,8 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 import channel
+import extras
+import vacancies
 import chat_safety as safety
 import hub
 import link_payments
@@ -159,6 +161,11 @@ class Entry:
     timer_id: int = 0
     timer_task: asyncio.Task | None = field(default=None, repr=False, compare=False)
     sent: deque = field(default_factory=deque)
+    language: str="Any"
+    interest: str="Any"
+    repeated: deque = field(default_factory=lambda: deque(maxlen=8))
+    checked: bool=False
+    attempts: int=0
 
     def move(self, phase, sid=None):
         self.phase = phase
@@ -171,6 +178,7 @@ class Entry:
         self.floor = 0
         self.media_floor = 0
         self.sent.clear()
+        self.repeated.clear()
         self.status = ""
 
 
@@ -242,6 +250,7 @@ class Room:
         self.bot = bot
         self.db = db
         safety.create(db)
+        extras.setup(db)
         self.links = link_payments.LinkPayments(self)
         self.users = {}
         self.last = {}
@@ -324,9 +333,11 @@ class Room:
             except TelegramError:
                 pass
         p = self.users[uid] = Entry(uid)
+        p.language=extras.get(self.db,uid,"language")
+        p.interest=extras.get(self.db,uid,"interest")
         await self.say(
             uid,
-            "Random Chat · Enter your actual age in years (10–110).\n"
+            "Random Chat · Set preferences with /match before starting. Enter your actual age in years (10–110).\n"
             "Ages 10–17 · Match within 10–17 only. City and gender are optional. No photos, videos or links.\n"
             "18+ · Type your age, e.g. 24.\n\n"
             "Join only if you meet the age rules for Telegram where you live. EU, UK and Australia require 18+ for signup. Your ID and age group are saved to prevent switching. Ages are self-reported. /exit cancels.",
@@ -380,6 +391,22 @@ class Room:
 
     async def setup(self, p, text):
         uid = p.uid
+        if p.phase=="year":
+            year=vacancies.today().year
+            if not re.fullmatch("[0-9]{4}",text) or year-int(text) not in (p.age,p.age+1):
+                p.attempts+=1
+                if p.attempts>=3:
+                    with self.db:
+                        self.db.execute("INSERT OR REPLACE INTO chat_age_limit VALUES (?,?)",(uid,int(time.time())+3600))
+                    self.users.pop(uid,None)
+                    await self.say(uid,"Age mismatch. Try again in an hour or contact /support.")
+                    return
+                await self.say(uid,"Birth year and age do not match. Enter your four-digit birth year or /exit.",cancel(p.sid))
+                return
+            p.checked=True
+            p.move("confirm")
+            await self.join(p)
+            return
         if p.phase == "age":
             if not text.isdecimal() or len(text) > 3 or int(text) > safety.MAX_AGE:
                 await self.say(
@@ -603,6 +630,10 @@ class Room:
             self.users.pop(uid, None)
             await self.say(uid, "Random Chat unavailable.")
             return
+        if not p.checked:
+            p.move("year")
+            await self.say(uid,"Age check · Type your four-digit birth year. It is checked here only, never shared with a match or stored in the bot database. Self-reported ages are unverified. /exit cancels.",cancel(p.sid))
+            return
         p.move("wait")
         self.users[uid] = p
         prev = self.last.get(uid)
@@ -633,7 +664,8 @@ class Room:
                 self.users.pop(uid, None)
                 raise
             return
-        q = secrets.choice(choices)
+        best=max(extras.score(p,x) for x in choices)
+        q=secrets.choice([x for x in choices if extras.score(p,x)==best])
         await self.clear_status(q)
         sid = token()
         for me, peer in ((p, q), (q, p)):
@@ -844,6 +876,12 @@ class Room:
         if len(p.sent) >= 8:
             await self.say(p.uid, "Slow down. Try again in a few seconds.")
             return
+        if msg.text:
+            key=" ".join(msg.text.casefold().split())
+            if len(key)>3 and sum(k==key and now()-ts<30 for k,ts in p.repeated)>=2:
+                await self.say(p.uid,"Repeated message blocked. Wait before trying again.")
+                return
+            p.repeated.append((key,now()))
         p.sent.append(now())
         if (
             msg.forward_origin

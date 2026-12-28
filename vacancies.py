@@ -158,9 +158,11 @@ class Job:
         return bool(
             self.kind == "job"
             and not self.cached
+            and not self.upcoming
+            and not self.reference_date
             and self.apply
             and (not self.govt or self.end is not None)
-            and (not self.closes_at or datetime.now(IST) <= self.closes_at)
+            and (not self.closes_at or datetime.now(IST) < self.closes_at)
             and (not self.start or self.start <= today())
             and (not self.end or self.end >= today())
         )
@@ -317,8 +319,11 @@ def private_rows(source, data):
             continue
         fields = {k: clean(v) for k, v in attrs.items() if v and v != "unspecified"}
         end = deadline(body)
+        begins = re.search(r"(?:applications? (?:open(?:s)?|start(?:s)?(?: date)?|from)|opening date|start date for applications?)\s*(?:on|from)?[\s:–-]*(" + DATE + ")", body, re.I)
+        if re.search(r"\b(?:applications? (?:are |now )?closed|no longer (?:accepting applications|available for applications)|position (?:has been |is )?filled)\b", body, re.I):
+            continue
         out.append(
-            Job(company, title, loc, url, body, end, fields=fields, posted=posted)
+            Job(company, title, loc, url, body, end, start=parse_date(begins[1]) if begins else None, fields=fields, posted=posted)
         )
     return out
 
@@ -380,6 +385,10 @@ def government_rows(source, doc):
                 apply = url
         if not (apply or pdf):
             return
+        if not start:
+            m = re.search(r"(?:application(?:s)? (?:start(?:s)?(?: date)?|open(?:s)?|from)|opening date|registration (?:start(?:s)?(?: date)?|from)|apply from)\s*(?:on|from)?[\s:–-]*(" + DATE + ")",body,re.I)
+            if m:
+                start = parse_date(m[1])
         if not end:
             end = deadline(body)
         if end and end < today():
@@ -597,7 +606,7 @@ def filters(mode, query):
         tags.update(set(text.split()) & {"remote", "intern", "fresher", "hybrid"})
     place = ""
     if mode in PRIVATE:
-        parts = re.split(r"\s+in\s+|\s*[,|]\s*", query, 1, flags=re.IGNORECASE)
+        parts = re.split(r"\s+in\s+|\s*[,|]\s*", query, maxsplit=1, flags=re.IGNORECASE)
         if len(parts) == 2:
             text, place = map(normalize, parts)
             place = " ".join(w for w in place.split() if w not in tags)

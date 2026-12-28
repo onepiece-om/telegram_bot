@@ -9,6 +9,14 @@ import vacancies as v
 import job_updates as ju
 
 
+def make_open(jobs):
+    for job in jobs:
+        job.apply = "https://ssc.gov.in/apply" if job.govt else "https://jobs.lever.co/company/apply"
+        if job.govt:
+            job.end = v.today()
+    return jobs
+
+
 class JobChoices(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.c = t.TestBot()
@@ -46,7 +54,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             ),
         ]
         with patch.object(
-            v, "search", side_effect=[(private, [], 1), (govt, [], 1)]
+            v, "search", side_effect=[(make_open(private), [], 1), (make_open(govt), [], 1)]
         ) as req:
             _, intro = await self.c.message("/private Accountant in Patna")
             self.assertIn("permission", intro["text"])
@@ -75,7 +83,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             v.Job("X", "Clerk", govt=True),
             v.Job("Y", "Finance Officer", govt=True),
         ]
-        with patch.object(v, "search", return_value=(jobs, [], 1)) as req:
+        with patch.object(v, "search", return_value=(make_open(jobs), [], 1)) as req:
             _, intro = await self.c.tap("browse:imports")
             req.assert_not_awaited()
             p = await self.select(intro, "Skip")
@@ -94,11 +102,14 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
         p = await self.select(p, "Haan", "Student", "IT & Software", "BCA", "Save")
         self.assertIn("Government Jobs", str(p))
         self.assertIn("Private Jobs", str(p))
+        self.assertNotIn("hub:jobprofile", str(p))
         _, p = await self.c.message("/jobprofile")
         self.assertIn("BCA", p["text"])
         await self.select(p, "Edit", "Haan", "Fresher", "Teaching", "BEd", "Save")
         self.assertEqual(self.stored(), ("fresh", "teach", "bed"))
         _, p = await self.c.tap("hub:jobprofile")
+        self.assertNotIn("Edit profile", str(p))
+        _, p = await self.c.message("/jobprofile")
         await self.select(p, "Delete", "Haan")
         self.assertIsNone(self.stored())
         _, p = await self.c.message("/govt")
@@ -255,7 +266,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Graduation", prefs.documents(job))
         self.assertNotIn("ITI", prefs.documents(job))
-        with patch.object(v, "search", return_value=([v.Job("A", "Clerk")], [], 1)):
+        with patch.object(v, "search", return_value=(make_open([v.Job("A", "Clerk")]), [], 1)):
             prefs.save(self.db, 22, 15, (None, None, None))
             _, p = await self.c.tap("browse:allprivate")
             p = await self.select(p, "1")
@@ -275,7 +286,7 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             v.Job("B", "Software Engineer")
         ]
         prefs.save(self.db, 22, 15, ("fresh", "tech", "tech"))
-        with patch.object(v, "search", return_value=(rows, [], 1)):
+        with patch.object(v, "search", return_value=(make_open(rows), [], 1)):
             _, p = await self.c.tap("browse:allprivate")
             self.assertIn("1. Software Engineer", p["text"])
             p = await self.select(p, "Next")

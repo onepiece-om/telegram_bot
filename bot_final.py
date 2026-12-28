@@ -32,6 +32,9 @@ from telegram.ext import (
 )
 
 import alerts
+import career
+import panel
+import extras
 import channel
 import display
 import download
@@ -44,6 +47,8 @@ import job_updates
 import link_payments
 import random_chat
 import reels
+import reel_text
+import song_text
 import sources as src
 import summary
 import support
@@ -57,7 +62,7 @@ HELP = """Multi Bot
 /start or /menu · Choose a section
 /videos · Search your channels and online sources
 /study · Topic notes, books, videos and papers
-/jobs · Choose a job type or send /jobs Sales in Patna
+/match · Set chat language and interest before /chat\n/alerts · Control job matches, deadline reminders and announcements\n/jobfilters · Set minimum pay, experience and location\n/saved · Check saved jobs\n/dl · Download a supported video in private chat\n/jobs · Choose a job type or send /jobs Sales in Patna
 /govt SSC CGL · Government listings
 /private Sales in Patna · Company jobs
 /chat · 10–17 text only where eligible · 18+ media by consent · /exit to leave
@@ -348,7 +353,7 @@ async def command(update, ctx):
         await update.message.reply_text(HELP, reply_markup=hub.home()[1])
     elif name == "privacy":
         await update.message.reply_text(
-            "Alerts save your ID to send new jobs and bot updates. Use /alerts to turn them off.\n"
+            "Choose job matches, saved deadlines and updates separately in /alerts (off by default). Subscribers, saved jobs, job filters and match preferences use your ID. Remove via /saved, /jobfilters reset or Any in /match. A coded activity marker lasts 7 days. Aggregate feature counts last about a month. Up to three local database backups may contain these records. Birth year is checked in memory only. Downloaded messages are scheduled for deletion after 10 minutes. Instagram captions are kept in memory for up to 10 minutes.\n"
             "Random Chat · 10+ where eligible. Ages are self-reported and unverified.\n"
             "Ages 10–17 · You match only with people who also enter 10–17. Your match sees a generated nickname and the optional gender and city you confirm. You can hide either. Your exact age is hidden. City names are checked offline using GeoNames data. Filtered text only. No media, links or Stars purchases for links. Never share contact details. Use /block or /report if unsafe.\n"
             "18+ · Your match sees your nickname, age, gender choice and location. Media needs both users’ consent after 60 seconds.\n"
@@ -613,16 +618,16 @@ async def on_callback(update, ctx):
             await q.answer("Open a private chat to use this section.", show_alert=True)
             return
         await q.answer()
-        if page == "jobprofile" or (
-            page in ("jobs", "govt", "private", "central", "bihar")
-            and prefs.eligible(update, ctx)
-        ):
+        if page == "jobprofile":
+            # Older inline menus may still have this button.
+            page = "jobs"
+        if page in ("jobs", "govt", "private", "central", "bihar") and prefs.eligible(update, ctx):
             await prefs.begin(
                 update,
                 ctx,
                 edit,
                 msg=q.message,
-                pending=None if page == "jobprofile" else (page, None),
+                pending=(page, None),
             )
             return
         if page == "videos":
@@ -771,6 +776,9 @@ async def start(app):
     app.bot_data["db"] = channel.database()
     support.configure(app)
     visitors.setup(app)
+    panel.setup(app.bot_data)
+    app.bot_data["bot_id"]=app.bot.id
+    extras.setup(app.bot_data["db"])
     if app.bot_data.get("support_owner"):
         app.bot_data["visitor_task"] = asyncio.create_task(visitors.worker(app))
     job_updates.setup(app.bot_data["db"])
@@ -791,7 +799,7 @@ async def start(app):
     try:
         await app.bot.set_my_commands(
             [BotCommand(k, v) for k, v in COMMANDS.items()]
-            + [BotCommand("alerts", "Alerts on/off")]
+            + [BotCommand(k,label) for k,label in (("alerts","Choose notifications"),("saved","Saved jobs"),("jobfilters","Job filters"),("match","Chat interests and language"),("dl","Download a supported video in private"))]
         )
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except TelegramError:
@@ -842,6 +850,7 @@ async def stop(app):
 
 
 async def on_error(update, ctx):
+    panel.error(ctx.bot_data,ctx.bot.id,type(ctx.error).__name__)
     logging.getLogger(__name__).error("Update failed (%s)", type(ctx.error).__name__)
     if (
         isinstance(update, Update)
@@ -895,6 +904,19 @@ def build(token, request=None):
         ),
         group=-6,
     )
+    app.add_handler(CallbackQueryHandler(song_text.select, pattern=r"^song:[0-9a-f]{12}:[0-4]$"))
+    dm=filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE
+    app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=dm))
+    app.add_handler(CallbackQueryHandler(panel.confirm, pattern=r"^cast:(?:send|cancel):[a-f0-9]{12}$"))
+    app.add_handler(CommandHandler(["match","quality","history"],extras.settings,filters=dm))
+    app.add_handler(CallbackQueryHandler(extras.settings, pattern=r"^pref:(?:match|language|interest|quality|history):[a-zA-Z0-9]+$"))
+    app.add_handler(CommandHandler("audio",extras.audio,filters=filters.UpdateType.MESSAGE))
+    app.add_handler(CommandHandler(["saved","alerts","jobfilters"],career.handle,filters=dm))
+    app.add_handler(CallbackQueryHandler(career.handle,pattern=r"^(?:career:(?:saved|alerts|filters|reset|off|(?:view|remove|level|pay|due|jobs|news):[a-zA-Z0-9]+)|alert:off)$"))
+    # Handle topic requests before support, private ones after the chat guard.
+    query = filters.UpdateType.MESSAGE & filters.TEXT & filters.Regex(reel_text.QUERY)
+    app.add_handler(MessageHandler(query & filters.ChatType.GROUPS, reel_text.request), group=-8)
+    app.add_handler(MessageHandler(query & filters.ChatType.PRIVATE, reel_text.request))
     # Runs before the support handlers so a pasted link reaches the downloader.
     app.add_handler(
         MessageHandler(
@@ -958,11 +980,6 @@ def build(token, request=None):
     app.add_handler(
         CommandHandler("summary", summary.start, filters=filters.UpdateType.MESSAGE)
     )
-    for name, handler in (("announce", alerts.announce), ("alerts", alerts.toggle)):
-        app.add_handler(
-            CommandHandler(name, handler, filters=filters.UpdateType.MESSAGE)
-        )
-    app.add_handler(CallbackQueryHandler(alerts.toggle, pattern=r"^alert:off$"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(InlineQueryHandler(on_inline))
     app.add_handler(

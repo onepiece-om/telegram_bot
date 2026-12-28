@@ -23,8 +23,7 @@ class Retry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parse_qs(urlsplit(link).query)["text"], [old.URL])
         before = len(self.net.calls)
         await self.dispatch(old.URL, topic=7)
-        self.assertEqual(self.net.calls[-1][0], "editMessageText")
-        self.assertEqual(self.net.calls[-1][1]["message_id"], p["message_id"])
+        self.assertFalse(any(n == "editMessageText" for n, _ in self.net.calls[before:]))
         self.assertFalse(
             any(name == "sendMessage" for name, _ in self.net.calls[before:])
         )

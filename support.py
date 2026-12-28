@@ -198,7 +198,7 @@ async def group(update, ctx):
         not setup
         # Only in a separate topic; the main topic stays for complaints.
         and getattr(msg, "is_topic_message", False)
-        and head in ("/videos", "/menu", "/help", "/reels", "/dl", "/summary")
+        and head in ("/videos", "/menu", "/help", "/reels", "/dl", "/audio", "/summary")
         and target in ("", ctx.bot.username.lower())
     ):
         return

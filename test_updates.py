@@ -351,8 +351,10 @@ Last Date For Fee Payment : 22 January 2027""",
         with patch.object(
             sr,
             "page",
-            return_value=JOB
-            + '<li><a href="/rrc-wr-2027/">RRC WR Apprentice Online Form 2027</a>23 January 2027</li>',
+            side_effect=[
+                JOB + '<li><a href="/rrc-wr-2027/">RRC WR Apprentice Online Form 2027</a>23 January 2027</li>',
+                INFO.replace("MPPSC Pre", "RRC WR Apprentice").replace("15 January", "23 January"),
+            ],
         ):
             for key in ("browse:sr", "browse:imports"):
                 _, p = await self.client.tap(key)

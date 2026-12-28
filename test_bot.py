@@ -448,9 +448,16 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(bot.sessions)
             self.assertEqual(req.await_count, 1)
             self.assertIn("sscer.org", req.await_args.args[1])
-            self.assertIn("1 match ·", p["text"])
+            self.assertIn("No match", p["text"])
             self.assertNotIn("https", str(p))
-            self.assertIn("Notice only", p["text"])
+            self.assertNotIn("Notice only", p["text"])
+            self.assertNotIn(":open:", str(p))
+            self.app.bot_data["feed_cache"].clear()
+            req.return_value = """<table><tr><th>Post</th><th>Last Date</th><th>Apply Online</th></tr>
+            <tr><td>SSC Combined Graduate Level Examination <a href="/abc.pdf">Notice</a></td>
+            <td>31/12/2099</td><td><a href="/apply">Apply</a></td></tr></table>"""
+            _, p = await self.message("/govt SSC CGL")
+            self.assertIn("1 match ·", p["text"])
             with patch.object(
                 vacancies,
                 "read_pdf",
@@ -461,12 +468,12 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Pay · Not listed", detail["text"])
                 self.assertNotIn("Experience", detail["text"])
                 self.assertNotIn("unknown.com", str(detail))
-                self.assertNotIn("url", str(detail["reply_markup"]))
+                self.assertIn("https://www.sscer.org/apply", str(detail["reply_markup"]))
                 self.assertEqual(
                     pdf.await_args.args[1], "https://www.sscer.org/abc.pdf"
                 )
             await self.message("/jobs SSC CGL")
-            self.assertEqual(req.await_count, 1)
+            self.assertEqual(req.await_count, 2)
 
     async def test_govt_openings(self):
         import resources
@@ -1098,7 +1105,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def press(self, uid, act, sid=None):
         if sid is None:
             sid = self.room.users[uid].sid
-        return await self.send(
+        response=await self.send(
             callback_query={
                 "id": "abc",
                 "from": {**USER, "id": uid},
@@ -1112,6 +1119,12 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
                 "data": f"rc:{act}:{sid}",
             }
         )
+
+        p=self.room.users.get(uid)
+        if act=="join" and p and p.phase=="year":
+            import vacancies
+            return await self.say(uid,str(vacancies.today().year-p.age))
+        return response
 
     async def register(self, uid, gender="male", location="Patna, Bihar, India"):
         await self.say(uid, "/chat")

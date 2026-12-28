@@ -48,7 +48,7 @@ async def generate(session, body, head, say):
                 await say("Gemini is slow or busy. Trying a lighter model…")
 
 
-async def ask(session, path, say=None):
+async def ask(session, path, say=None,lang="en"):
     """Upload the video, wait until it is ready, and return Gemini's answer."""
     head = {"x-goog-api-key": KEY}
     wait = aiohttp.ClientTimeout(total=300)
@@ -86,7 +86,7 @@ async def ask(session, path, say=None):
             raise ValueError("video was not processed")
         body = {"contents": [{"parts": [
             {"file_data": {"mime_type": mime, "file_uri": file["uri"]}},
-            {"text": PROMPT},
+            {"text": PROMPT.replace("simple English","simple Hindi in Devanagari") if lang=="hi" else PROMPT},
         ]}]}
         LOG.warning("Summary: upload ready, waiting for the answer")
         if say:
@@ -105,7 +105,7 @@ async def ask(session, path, say=None):
             pass  # Google removes uploaded files by itself after two days.
 
 
-async def job(ctx, chat, topic, url):
+async def job(ctx, chat, topic, url,lang="en"):
     async def say(text):
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
@@ -122,7 +122,7 @@ async def job(ctx, chat, topic, url):
                     path = await download.media(url, folder, True)
                 if path.stat().st_size > download.LIMIT:
                     raise download.TooBig
-                text = await ask(session, path, say)
+                text = await ask(session, path, say,lang)
             for start_at in range(0, len(text), 2000):
                 await say(text[start_at:start_at + 2000])
         except download.Failed as err:
@@ -168,4 +168,5 @@ async def start(update, ctx):
         text = "Watching the video…"
     await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
     if text == "Watching the video…":
-        ctx.application.create_task(job(ctx, chat.id, topic, url))
+        lang="hi" if msg.text.lower().split()[1:2] in (["hi"],["hindi"]) else "en"
+        ctx.application.create_task(job(ctx, chat.id, topic, url,lang))
