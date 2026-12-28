@@ -35,6 +35,7 @@ import alerts
 import channel
 import display
 import download
+import disk_import
 import hub
 import job_ui
 import job_profile as prefs
@@ -881,6 +882,14 @@ def build(token, request=None):
             visitors.observe,
         ),
         group=-3,
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & filters.REPLY
+            & (filters.VIDEO | filters.Document.ALL | filters.PHOTO | filters.ANIMATION),
+            disk_import.attachment,
+        ),
+        group=-6,
     )
     # Runs before the support handlers so a pasted link reaches the downloader.
     app.add_handler(

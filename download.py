@@ -27,6 +27,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 import reels
+import disk_import
 
 LOG = logging.getLogger(__name__)
 # A local Bot API server accepts files up to 2000 MB, the public one only 50 MB.
@@ -208,6 +209,7 @@ async def public(url):
 async def direct(session, url, folder, hint=None, *, video_only=False):
     """Save a plain file link. Returns None for a web page."""
     disk = diskwala(url)
+    app_share = disk_import.digest(url) is not None
     for _ in range(5):
         if not await public(url):
             raise ValueError("blocked address")
@@ -215,9 +217,12 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
             url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=TIMEOUT)
         ) as r:
             if r.status in (301, 302, 303, 307, 308):
-                if video_only:
+                target = urljoin(url, r.headers.get("Location", ""))
+                if app_share and not diskwala(target):
                     return None
-                url = urljoin(url, r.headers.get("Location", ""))
+                if video_only and not app_share:
+                    return None
+                url = target
                 continue
             if r.status != 200:
                 if disk and r.status in (401, 403, 404, 410, 429):
@@ -230,7 +235,7 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
                 return None
             if disk and r.content_type in ("text/plain", "application/json", "application/problem+json"):
                 raise Failed("DiskWala returned a message instead of a file. Check the original share link.")
-            if video_only and not (r.content_type.startswith("video/") or (
+            if (video_only or app_share) and not (r.content_type.startswith("video/") or (
                 r.content_type == "application/octet-stream" and
                 urlsplit(url).path.lower().endswith((".mp4",".webm",".mov",".mkv",".m4v"))
             )):
@@ -572,6 +577,7 @@ async def worker(app):
     while True:
         try:
             await expire(app.bot, app.bot_data["db"])
+            disk_import.prune(app.bot_data["db"])
         except Exception as err:  # noqa: BLE001
             LOG.warning("File cleanup failed (%s)", type(err).__name__)
         await asyncio.sleep(30)
@@ -584,6 +590,15 @@ async def job(ctx, chat, topic, url, owner=True):
 
     async with BUSY:
         try:
+            share = disk_import.digest(url) if owner else None
+            if share:
+                if not await disk_import.safe(ctx, chat, topic):
+                    await say("Use your private bot chat. Could not verify the private topic.")
+                    return
+                sent = await disk_import.replay(ctx, chat, topic, share)
+                if sent:
+                    expire_later(ctx.bot_data["db"], chat, sent.message_id)
+                    return
             if FOLDER:
                 os.makedirs(FOLDER, exist_ok=True)
             if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * limit:
@@ -603,6 +618,11 @@ async def job(ctx, chat, topic, url, owner=True):
                     url = await resolve(session, url)
                 if owner and path is None and diskwala(url) and hint.get("download"):
                     path = await direct(session, hint["download"], folder, video_only=True)
+                if share and path is None:
+                    # The official app page can embed an unrelated tutorial or ad.
+                    # Never give that page to a generic video extractor.
+                    await disk_import.prompt(ctx, chat, topic, url)
+                    return
                 if path is None:
                     try:
                         path = await media(url, folder, owner, note)
@@ -613,6 +633,8 @@ async def job(ctx, chat, topic, url, owner=True):
                             raise Failed(DISK_PAGE if diskwala(url) else str(exc)) from None
                 if path.stat().st_size > limit:
                     raise TooBig
+                if share and not await disk_import.safe(ctx, chat, topic):
+                    return
                 sent = await upload(ctx, chat, topic, path, note.get("caption"))
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
                 await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
@@ -657,6 +679,18 @@ async def start(update, ctx):
             forget(ctx.bot_data["db"], chat.id)
         await ctx.bot.send_message(chat_id=chat.id, text="Auto download is off.", **topic)
         return
+    if owner and command_used and words[1:2] == ["forget"]:
+        ref = disk_import.digest(words[2]) if len(words) == 3 else None
+        if not ref:
+            text = "Use /dl forget followed by the original DiskWala app link."
+        elif not await disk_import.safe(ctx, chat.id, topic):
+            return
+        elif disk_import.remove(ctx, chat.id, topic, ref):
+            text = "Unlinked. Telegram messages are unchanged."
+        else:
+            text = "No saved copy here."
+        await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
+        return
     if private and owner and command_used:
         remember(ctx.bot_data["db"], chat.id, 0)
     if not private and msg.text.startswith("/") and msg.message_thread_id is not None:
@@ -669,6 +703,8 @@ async def start(update, ctx):
             text = "Auto download is on. Just paste a link. Send /dl off to stop."
     elif not owner and not allowed_site(url):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
+    elif owner and disk_import.digest(url):
+        text = "One download is already running. Try again when it finishes." if BUSY.locked() else "Checking DiskWala…"
     elif not await public(url):
         text = "That link is not a public web address."
     elif BUSY.locked():
@@ -678,7 +714,7 @@ async def start(update, ctx):
     else:
         text = "Downloading…"
     await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
-    if text == "Downloading…":
+    if text in ("Downloading…", "Checking DiskWala…"):
         # Runs in the background so other users are not kept waiting.
         ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
 
