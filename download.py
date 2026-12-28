@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import aiohttp
+from bs4 import BeautifulSoup
 import imageio_ffmpeg
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationHandlerStop
@@ -70,6 +71,116 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"}
 
 
+class NoPlayer(ValueError):
+    """No supported player on the outer page."""
+
+
+def diskwala(url):
+    try:
+        u = urlsplit(url)
+        return (u.scheme == "https" and u.netloc.lower() in {"diskwala.com", "www.diskwala.com"}
+                and "\\" not in url)
+    except ValueError:
+        return False
+
+
+DISK_PAGE = (
+    "DiskWala share page opened, but no public download was found. "
+    "Open the original link in DiskWala. If it provides a direct file link, "
+    "send that link here."
+)
+
+
+def public_video_link(base, doc):
+    """Only one explicit, visible same-origin download link. Never guess API URLs."""
+    if not diskwala(base) or doc.find("base", href=True):
+        return None
+    choices = set()
+    for el in doc.select("a[href], video[src], video source[src]"):
+        if el.find_parent(["template", "noscript"]) or el.has_attr("hidden") or el.has_attr("disabled"):
+            continue
+        if el.name == "a" and not el.has_attr("download") and el.get_text(" ", strip=True).lower() not in {
+            "download", "download video", "download file", "download mp4"
+        }:
+            continue
+        target = same_site(base, el.get("href") or el.get("src"))
+        if not target:
+            continue
+        ext = urlsplit(target).path.lower()
+        if ext.endswith((".mp4", ".webm", ".m4v", ".mov", ".mkv")) or (
+            el.has_attr("download") and not ext.endswith((".apk", ".exe", ".zip", ".html"))
+        ):
+            choices.add(target)
+    return choices.pop() if len(choices) == 1 else None
+
+
+def same_site(base, value):
+    """Only public paths on the exact same origin. Do not forward credentials."""
+    if not value or not isinstance(value, str) or any(c in value for c in "\\\r\n\t"):
+        return None
+    try:
+        url = urljoin(base, value.strip())
+        a, b = urlsplit(base), urlsplit(url)
+        if (a.scheme not in ("http", "https") or a.scheme != b.scheme or
+                b.netloc.lower() != a.netloc.lower() or b.username is not None
+                or b.password is not None or url.split("#")[0] == base.split("#")[0]):
+            return None
+        return url.split("#")[0]
+    except ValueError:
+        return None
+
+
+def embedded_url(base, body, inside, hint=None):
+    """Support a single ordinary same-origin video player, never script URLs."""
+    doc = BeautifulSoup(body, "html.parser")
+    if doc.find("input", type="password") or doc.find("base", href=True):
+        return None
+    if hint is not None and diskwala(base):
+        hint["download"] = public_video_link(base, doc)
+    if inside:
+        videos = doc.select("video")
+        if len(videos) != 1:
+            return None
+        video = videos[0]
+        for item in [video, *video.select("source[src]")]:
+            link = same_site(base, item.get("src"))
+            if link and urlsplit(link).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v")):
+                return link
+        return None
+    frames = doc.select("iframe[src]")
+    if len(frames) != 1:
+        return None
+    frame = frames[0]
+    label = " ".join(str(frame.get(k, "")) for k in ("src", "id", "title", "class"))
+    # A bare wrapper may consist solely of one unlabelled iframe.
+    bare = doc.body and [el.name for el in doc.body.find_all(True, recursive=False)] == ["iframe"]
+    if not (bare or frame.has_attr("allowfullscreen") or re.search(r"player|embed|video", label, re.I)):
+        return None
+    return same_site(base, frame["src"])
+
+
+async def html_hint(r, url, inside, hint=None):
+    # Bounded read of plain HTML, no JavaScript or navigation to other sites.
+    buf = bytearray()
+    async for chunk in r.content.iter_chunked(32768):
+        buf.extend(chunk)
+        if len(buf) > 750_000:
+            return None
+    return await asyncio.to_thread(embedded_url, url, buf.decode("utf-8", "replace"), inside, hint)
+
+
+async def embedded_file(session, frame, folder):
+    if not await public(frame):
+        return None
+    async with session.get(frame, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=15)) as r:
+        if r.status != 200 or r.content_type not in ("text/html", "application/xhtml+xml"):
+            return None
+        video = await html_hint(r, frame, True)
+    if not video:
+        return None
+    return await direct(session, video, folder, video_only=True)
+
+
 class TooBig(Exception):
     pass
 
@@ -94,8 +205,9 @@ async def public(url):
         return False
 
 
-async def direct(session, url, folder):
+async def direct(session, url, folder, hint=None, *, video_only=False):
     """Save a plain file link. Returns None for a web page."""
+    disk = diskwala(url)
     for _ in range(5):
         if not await public(url):
             raise ValueError("blocked address")
@@ -103,9 +215,25 @@ async def direct(session, url, folder):
             url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=TIMEOUT)
         ) as r:
             if r.status in (301, 302, 303, 307, 308):
+                if video_only:
+                    return None
                 url = urljoin(url, r.headers.get("Location", ""))
                 continue
-            if r.status != 200 or r.content_type in ("text/html", "application/xhtml+xml"):
+            if r.status != 200:
+                if disk and r.status in (401, 403, 404, 410, 429):
+                    raise Failed("DiskWala · " + owner_reason(f"HTTP Error {r.status}"))
+                return None
+            if r.content_type in ("text/html", "application/xhtml+xml"):
+                if hint is not None:
+                    async with asyncio.timeout(5):
+                        hint["frame"] = await html_hint(r, url, False, hint)
+                return None
+            if disk and r.content_type in ("text/plain", "application/json", "application/problem+json"):
+                raise Failed("DiskWala returned a message instead of a file. Check the original share link.")
+            if video_only and not (r.content_type.startswith("video/") or (
+                r.content_type == "application/octet-stream" and
+                urlsplit(url).path.lower().endswith((".mp4",".webm",".mov",".mkv",".m4v"))
+            )):
                 return None
             # A stream playlist is a list of parts, not the video. yt-dlp joins them.
             if ("mpegurl" in r.content_type or r.content_type == "application/dash+xml"
@@ -117,6 +245,8 @@ async def direct(session, url, folder):
                 urlsplit(url).path.rsplit("/", 1)[-1]
             )
             name = re.sub(r"[^\w .()-]", "_", name).strip(" .")[-100:] or "download"
+            if r.content_type == "video/mp4" and not name.lower().endswith(".mp4"):
+                name += ".mp4"
             path = Path(folder) / name
             size = 0
             with path.open("wb") as f:
@@ -125,8 +255,11 @@ async def direct(session, url, folder):
                     if size > LIMIT:
                         raise TooBig
                     f.write(chunk)
+            if not size:
+                path.unlink()
+                return None
             return path
-    raise ValueError("too many redirects")
+    raise Failed("Too many redirects. Send the original media page.")
 
 
 def allowed_site(url):
@@ -218,6 +351,42 @@ def command(url, folder, owner, cookies=None, info=None):
     return args + ["--", url]
 
 
+def owner_reason(error):
+    # Match known conditions only. Raw messages can include signed links.
+    cleaned = re.sub(r"https?://[^\s]+", "[url]", error, flags=re.I).lower()
+    for token, label in (
+        ("no module named yt_dlp", "The server is missing yt-dlp."),
+        ("no space left", "The server is out of disk space."),
+        ("ffmpeg not found", "FFmpeg is missing on the server."),
+        ("ffmpeg is not installed", "FFmpeg is missing on the server."),
+        ("postprocessing:", "Download finished but media conversion failed."),
+        ("temporary failure in name resolution", "DNS lookup failed on the server."),
+        ("name or service not known", "DNS lookup failed on the server."),
+        ("certificate verify failed", "The site's HTTPS certificate could not be verified."),
+        ("timed out", "The video site timed out."),
+        ("not a bot", "The site blocked this server as a bot."),
+        ("confirm your age", "The site requires age verification."),
+        ("age-restricted", "The site requires age verification."),
+        ("drm", "This video is copy protected (DRM)."),
+        ("http error 401", "The site requires authentication (HTTP 401)."),
+        ("http error 403", "The site refused access (HTTP 403)."),
+        ("http error 404", "The page or file was not found (HTTP 404)."),
+        ("http error 410", "The link has expired or was removed (HTTP 410)."),
+        ("http error 429", "Too many requests (HTTP 429). Try later."),
+        ("requested format is not available", "No compatible video format was available."),
+        ("no video formats", "The page did not provide a downloadable video format."),
+        ("unsupported url", "No supported public video player was found on this page."),
+        ("unable to extract", "The player could not be read by the downloader."),
+        ("unable to download webpage", "The source webpage could not be loaded."),
+    ):
+        if token in cleaned:
+            return label
+    friendly = reason(cleaned)
+    if friendly != "Could not download this link.":
+        return friendly
+    return "The media extractor failed (DL-EXTRACT). No file was received."
+
+
 def reason(error):
     text = error.lower()
     return next((say for key, say in REASONS if key in text), "Could not download this link.")
@@ -260,19 +429,25 @@ async def media(url, folder, owner=True, note=None):
     if proc.returncode:
         lines = err.decode("utf-8", "replace").splitlines()
         error = "\n".join(x for x in lines if x.startswith("ERROR")) or "\n".join(lines[-3:])
-        LOG.warning("yt-dlp: %s", error[-1000:])
-        raise Failed(reason(error))
+        if "larger than max-filesize" in (out + err).decode("utf-8", "replace").lower():
+            raise TooBig
+        if owner and not re.search(r"(?i)HTTP error|restricted|sign in|login required|DRM",error) and re.search(r"(?im)^ERROR: (?:\[generic\] )?Unsupported URL:", error):
+            raise NoPlayer(owner_reason(error))
+        message = owner_reason(error) if owner else reason(error)
+        LOG.warning("Media extractor failed (code %s)", proc.returncode)
+        raise Failed(message)
     out = out.decode("utf-8", "replace")
     # A skipped video stream can still leave the audio alone behind.
     if "larger than max-filesize" in out:
         raise TooBig
     for line in reversed(out.splitlines()):
         path = Path(line.strip())
-        if path.is_file() and path.parent.resolve() == Path(folder).resolve():
+        if (path.parent.resolve() == Path(folder).resolve() and not path.is_symlink()
+                and path.is_file() and path.stat().st_size):
             return path
     if not owner:
         raise Failed(f"File is over the {PUBLIC_LIMIT // 1048576} MB limit, or it is a live stream.")
-    raise TooBig
+    raise Failed("No complete media file was produced (DL-EMPTY).")
 
 
 async def details(path):
@@ -418,29 +593,51 @@ async def job(ctx, chat, topic, url, owner=True):
                 session = ctx.bot_data["session"]
                 path = None
                 note = {}
+                hint = {}
                 if owner:
                     try:
-                        path = await direct(session, url, folder)
+                        path = await direct(session, url, folder, hint)
                     except (aiohttp.ClientError, TimeoutError):
                         pass  # yt-dlp may still manage, for example by acting as a browser.
                 else:
                     url = await resolve(session, url)
+                if owner and path is None and diskwala(url) and hint.get("download"):
+                    path = await direct(session, hint["download"], folder, video_only=True)
                 if path is None:
-                    path = await media(url, folder, owner, note)
+                    try:
+                        path = await media(url, folder, owner, note)
+                    except NoPlayer as exc:
+                        if owner and hint.get("frame"):
+                            path = await embedded_file(session, hint["frame"], folder)
+                        if not path:
+                            raise Failed(DISK_PAGE if diskwala(url) else str(exc)) from None
                 if path.stat().st_size > limit:
                     raise TooBig
                 sent = await upload(ctx, chat, topic, path, note.get("caption"))
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
                 await say("This file will be deleted from here in 10 minutes. Save or forward it to keep it.")
         except Failed as err:
-            await say(str(err))
+            msg = str(err)
+            if owner and diskwala(url) and not msg.startswith("DiskWala"):
+                msg = "DiskWala · " + msg
+            await say(msg)
         except TooBig:
             await say(f"File is over the {limit // 1048576} MB limit.")
         except TelegramError:
             await say("Downloaded, but the upload to Telegram failed.")
         except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
             LOG.warning("Download failed (%s)", type(err).__name__)
-            await say("Could not download this link.")
+            message = "Could not download this link."
+            if owner:
+                if isinstance(err, TimeoutError):
+                    message = "Download timed out (DL-TIMEOUT)."
+                elif isinstance(err, aiohttp.ClientError):
+                    message = "The server could not read the media response (DL-NETWORK)."
+                elif isinstance(err, OSError):
+                    message = "Server file or tool error (DL-IO)."
+                else:
+                    message = "Invalid URL or blocked redirect (DL-URL)."
+            await say(message)
 
 
 async def start(update, ctx):
