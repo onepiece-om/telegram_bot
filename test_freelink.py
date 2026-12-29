@@ -123,3 +123,20 @@ class FreeLink(unittest.IsolatedAsyncioTestCase):
                 "/player":Page(body)})
             self.assertEqual(seen,[fixture.URL, HOST+"/player"])
             self.assertIn("DW-NOFILE",calls[-1][1]["text"])
+
+    async def test_same_site_native_source(self):
+        for html in (b'<video src="/file/abc"></video>',b'<video><source src="/file/abc"></video>'):
+            seen,calls=await self.request(html,{"/file/abc":Page(self.clip,"video/mp4")})
+            self.assertEqual([n for n,p in calls],["sendVideo"])
+            self.assertNotIn("caption",calls[0][1])
+
+    async def test_no_file_reasons(self):
+        for markup,expected in ((b'<button>Launch App</button>',"DW-PAGE"),
+                                (b'<input type="password">',"DW-LOGIN"),
+                                (b'<video src="https://other.example/clip"></video>',"DW-PLAYER")):
+            seen,calls=await self.request(markup,{})
+            self.assertEqual(seen,[fixture.URL])
+            self.assertIn(expected,calls[-1][1]["text"])
+            _,p=await self.dispatch("/errors")
+            self.assertIn(expected,p["text"].splitlines()[1])
+            self.assertNotIn(fixture.URL,p["text"])

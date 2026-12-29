@@ -18,14 +18,17 @@ NEXT = K([[B("Next ▶", callback_data="reel:next")]])
 
 
 def allowed(update, ctx):
-    """Only the owner, in a separate topic of the bound support group."""
+    """Only the owner in their DM or a verified owner room."""
     chat, user = update.effective_chat, update.effective_user
+    if (chat and chat.type == "private" and user and not user.is_bot
+            and chat.id == user.id == ctx.bot_data.get("support_owner")):
+        return True
     return bool(
         chat
         and user
-        and update.effective_message.is_topic_message
+        and (update.effective_message.is_topic_message or getattr(ctx,"owner_room",None)==chat.id)
         and user.id == ctx.bot_data.get("support_owner")
-        and chat.id == support.inbox_id(ctx)
+        and (chat.id == support.inbox_id(ctx) or getattr(ctx,"owner_room",None) == chat.id)
     )
 
 
@@ -84,7 +87,7 @@ async def show(update, ctx):
                 from_chat_id=d["channel"],
                 message_id=d["post"],
                 reply_markup=NEXT,
-                protect_content=True,
+                protect_content=(chat.type != "private"),
                 **topic,
             )
         except TelegramError:

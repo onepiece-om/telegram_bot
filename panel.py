@@ -9,7 +9,9 @@ import monitor
 import chat_safety
 import vacancies as v
 
-NAMES = ("large","sources","queue","progress","growth","dashboard", "stats", "health", "errors", "backup", "broadcast", "announce")
+import owner_access
+
+NAMES = ("screen","large","sources","queue","progress","growth","dashboard", "stats", "health", "errors", "backup", "broadcast", "announce")
 
 
 def setup(data):
@@ -155,6 +157,8 @@ def last_disk_error(db, bot):
         "DW-SCOPE": "Could not verify the topic. Try the owner DM.",
         "DW-FAILED": "Try /disk with the original link in your private chat.",
     }
+    import disk_import
+    notes.update(disk_import.ISSUES)
     if code not in notes:
         code = "DW-FAILED"
     when = datetime.fromtimestamp(at, v.IST).strftime("%d %b %H:%M IST")
@@ -231,9 +235,12 @@ def health(data):
 
 
 async def command(update, ctx):
-    if not owner(update, ctx):
-        return
     msg = update.message
+    key = msg.text.split()[0].split("@")[0][1:].lower()
+    if not owner(update, ctx) and not (key in owner_access.PANEL and owner_access.verified(update,ctx)):
+        return
+    if key == "screen":
+        return await owner_access.screen(msg,ctx)
     uid = msg.chat_id
     d = ctx.bot_data
     db = d["db"]
@@ -265,6 +272,10 @@ async def command(update, ctx):
                 async def check():
                     try:
                         await monitor.probe(d)
+                        if uid < 0:
+                            import support
+                            if not await support.private_pair(ctx, uid):
+                                return
                         await msg.reply_text(monitor.sources(d),reply_markup=kb)
                     except Exception as exc:
                         error(d,bot,"Status check "+type(exc).__name__)
@@ -308,7 +319,7 @@ async def command(update, ctx):
             "\n".join(f"{k} · {n}" for k, n in rows) or "No activity recorded yet."
         )
     elif name == "health":
-        text = health(d)+"\n"+monitor.capacity()+"\nStarted from · "+d["release"]+"\n/sources · /queue"
+        text = health(d)+"\n"+monitor.capacity()+"\nStarted from · "+d["release"]+"\n/screen · /sources · /queue"
     elif name == "errors":
         rows = db.execute(
             "SELECT at,kind FROM fb_errors WHERE bot=? ORDER BY rowid DESC LIMIT 12",

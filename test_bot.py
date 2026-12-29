@@ -314,9 +314,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_group(self):
         await self.send(channel_post=POST)
-        await self.message(
-            "/find Demo", {"type": "group", "id": -42, "title": "Public"}
-        )
+        await self.message("/find Demo", {"type":"group","id":-42,"title":"Public"})
+        self.assertFalse(bot.sessions)
+        await self.bind_support()
+        await self.message("/find Demo", INBOX)
         self.assertFalse(
             any(d["source"] == "Channel" for d in bot.sessions[self.latest()]["items"])
         )
@@ -689,7 +690,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(first)
             _, p = await self.say(15, "/group@search_test_bot")
             self.assertEqual(p["chat_id"], 15)
-            self.assertTrue(p["protect_content"])
+            self.assertFalse(p.get("protect_content"))
             button = p["reply_markup"]["inline_keyboard"][0][0]
             self.assertEqual(button["url"], f"https://t.me/c/1234567801/{first}")
             await self.bind_support()
@@ -697,7 +698,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(button["url"], str(p))
             n = len(self.net.calls)
             await self.say(15, "/group", chat=INBOX)
-            self.assertEqual(len(self.net.calls), n)
+            sent = [p for method,p in self.net.calls[n:] if method=="sendMessage"]
+            self.assertEqual([p["chat_id"] for p in sent], [15])
             self.assertFalse(
                 any("invite" in method.lower() for method, _ in self.net.calls)
             )

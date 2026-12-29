@@ -132,8 +132,9 @@ class JobChoices(unittest.IsolatedAsyncioTestCase):
             step, "Student", "IT & Software", "Back", "Teaching", "Cancel"
         )
         self.assertIsNone(self.stored())
-        _, p = await self.c.message("/jobprofile", chat=t.INBOX)
-        self.assertNotIn("reply_markup", p)
+        start = len(self.c.net.calls)
+        await self.c.message("/jobprofile", chat=t.INBOX)
+        self.assertFalse(any(m=="sendMessage" for m,p in self.c.net.calls[start:]))
 
     async def test_user_isolation_and_restart(self):
         prefs.save(self.db, 22, 15, ("student", "tech", "bca"))

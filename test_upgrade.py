@@ -43,7 +43,7 @@ class Upgrade(unittest.IsolatedAsyncioTestCase):
                 if x[0] == "sendMessage" and x[1]["chat_id"] == 16
             ]
         )
-        await self.dispatch("/dashboard", topic=7)
+        await self.dispatch("/dashboard", topic=7, uid=16)
         await self.dispatch("/dashboard", via_bot=f.SELF)
         self.assertNotIn("Active 24h", str(self.net.calls))
         for cmd, word in [

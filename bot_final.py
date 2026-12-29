@@ -308,6 +308,8 @@ async def command(update, ctx):
         return
     name = update.message.text.split()[0].split("@")[0][1:].lower()
     name = ALIASES.get(name, name)
+    if update.effective_chat.type != "private" and name in ("menu","start","stop"):
+        return await cm.directory(update,ctx)
     state = hub.state_for(update, ctx)
     term = " ".join(update.message.text.split()[1:])
     if not term and name in cm.CAT:
@@ -893,6 +895,8 @@ def build(token, request=None):
         options.update(base_url=server+"/bot",base_file_url=server+"/file/bot",local_mode=True)
     bot=interface.MenuBot(token,**options)
     app=Application.builder().bot(bot).post_init(start).post_shutdown(stop).build()
+    import owner_access
+    owner_access.install(app)
     app.bot_data["enable_refresh"] = request is None
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE,
         disk_request.guard_bot),group=-7)
@@ -917,9 +921,9 @@ def build(token, request=None):
     app.add_handler(CallbackQueryHandler(song_text.select, pattern=r"^song:[0-9a-f]{12}:[0-4]$"))
     dm=filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE
     app.add_handler(CommandHandler("language", interface.language, filters=dm))
-    app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=dm))
+    app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CallbackQueryHandler(panel.confirm, pattern=r"^cast:(?:send|cancel):[a-f0-9]{12}$"))
-    # Only quality crosses chat boundaries. Handle it before support and chat relays.
+    # The owner group guard runs before all media and support handlers.
     quality_chats = filters.ChatType.PRIVATE | filters.ChatType.GROUPS
     app.add_handler(CommandHandler("quality", extras.quality,
         filters=filters.UpdateType.MESSAGE & quality_chats), group=-8)
@@ -1028,6 +1032,7 @@ if __name__ == "__main__":
     build(token).run_polling(
         allowed_updates=[
             "message",
+            "my_chat_member",
             "channel_post",
             "edited_channel_post",
             "callback_query",

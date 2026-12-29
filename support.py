@@ -68,7 +68,12 @@ def inbox_id(ctx):
 
 
 async def private_pair(ctx, chat):
-    """Fail closed if Telegram cannot verify this private group and its owner."""
+    result = await owned_private(ctx, chat)
+    return result[0] if result and result[1] == 2 else None
+
+
+async def owned_private(ctx, chat):
+    """Require private group, verified creator and current bot membership."""
     if not chat or chat >= 0:
         return None
     try:
@@ -94,7 +99,8 @@ async def private_pair(ctx, chat):
             "administrator",
         ):
             return None
-        return info if await ctx.bot.get_chat_member_count(chat) == 2 else None
+        count = await ctx.bot.get_chat_member_count(chat)
+        return (info,count) if count >= 2 else None
     except TelegramError:
         return None
 
@@ -166,6 +172,7 @@ async def shortcut(ctx, msg, args):
         ctx.bot,
         uid,
         "Owner verified · Private group",
+        protect_content=False,
         reply_markup=K([[B("Open FindBuddy Support", url=link)]]),
     )
 
@@ -195,6 +202,10 @@ async def group(update, ctx):
     # Keep menu commands separate from ticket replies.
     import command_menu as cm
     head, _, target = (text.split() or [""])[0].lower().partition("@")
+    import owner_access
+    if (not setup and owner_access.verified(update,ctx) and head.startswith("/")
+            and head[1:] in owner_access.GENERAL | owner_access.PANEL | set(cm.CAT)):
+        return
     if cmd == "/commands":
         return
     if (
@@ -312,6 +323,7 @@ async def status(ctx, chat, target):
             for label in ("Open", "Answered", "Resolved")
         )
         + "\nUse Telegram Reply within 7 days. Mark resolved when finished. Send /group in my private chat for the shortcut.",
+        protect_content=target < 0,
         reply_markup=cm.nav("group", "dashboard") if target>0 else cm.private_link(ctx.bot),
     )
 
@@ -348,11 +360,11 @@ def first_name(user):
     return raw
 
 
-async def send(bot, uid, text, **kwargs):
+async def send(bot, uid, text, *, protect_content=True, **kwargs):
     return await bot.send_message(
         chat_id=uid,
         text=text,
-        protect_content=True,
+        protect_content=protect_content,
         disable_web_page_preview=True,
         **kwargs,
     )

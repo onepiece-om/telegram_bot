@@ -40,7 +40,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
         await self.app.process_update(
             Update.de_json({"update_id": 16, "callback_query": query}, self.app.bot)
         )
-        return self.net.calls[start:]
+        return [(n,p) for n,p in self.net.calls[start:] if not n.startswith("getChat")]
 
     def selected(self, data, value):
         rows = data["reply_markup"]["inline_keyboard"]
@@ -57,7 +57,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_chats_and_topics(self):
         for chat, topic in [
             (f.CHAT, None),
-            (GROUP, None),
+
             (disk.GROUP, None),
             (disk.GROUP, 7),
             (disk.GROUP, 405),
@@ -65,7 +65,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
             for cmd in ["/quality", "/quality@search_test_bot"]:
                 start = len(self.net.calls)
                 name, data = await self.dispatch(cmd, topic=topic, chat=chat)
-                self.assertEqual(len(self.net.calls) - start, 1)
+                self.assertEqual(sum(n=="sendMessage" for n,_ in self.net.calls[start:]),1)
                 self.assertEqual(name, "sendMessage")
                 self.assertEqual(data["chat_id"], chat["id"])
                 self.assertEqual(data.get("message_thread_id"), topic)
@@ -75,7 +75,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
     async def test_save_across_chats(self):
         for chat, value in [
             (disk.GROUP, "720"),
-            (GROUP, "360"),
+            (disk.GROUP, "360"),
             (f.CHAT, "1080"),
             (disk.GROUP, "480"),
         ]:
@@ -106,7 +106,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
         ):
             start = len(self.net.calls)
             await self.dispatch("/quality 720", **kwargs)
-            self.assertEqual(self.net.calls[start:], [])
+            self.assertFalse([n for n,p in self.net.calls[start:] if not n.startswith("getChat")])
         for kwargs in (
             {"uid": 16},
             {"chat": {**f.CHAT, "id": 16}},
@@ -140,9 +140,10 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
         await self.dispatch("/history on", topic=7)
         await self.dispatch("/match", topic=7)
         await self.dispatch("/quality@AnotherBot 720", topic=7)
-        self.assertNotIn("Download history", str(self.net.calls))
-        self.assertNotIn("Random chat · preferences", str(self.net.calls))
-        self.assertEqual(extras.get(self.db, 15, "history"), "Any")
+        results = [p for n,p in self.net.calls if n=="sendMessage"]
+        self.assertTrue(results)
+        self.assertTrue(all(p["chat_id"]==15 for p in results))
+        self.assertEqual(extras.get(self.db, 15, "history"), "on")
         self.assertEqual(extras.get(self.db, 15, "quality"), "Any")
 
     async def test_downloader_uses_selection_across_chats_and_keeps_public_default(

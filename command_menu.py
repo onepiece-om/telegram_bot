@@ -22,6 +22,7 @@ import monitor
 import download
 import extras
 import panel
+import owner_access
 import reels
 import sources
 
@@ -59,7 +60,7 @@ PUBLIC = {
     ),
 }
 OWNER = (
-    "dashboard", "sources", "queue", "growth", "progress", "large",
+    "dashboard", "screen", "sources", "queue", "growth", "progress", "large",
     "disk",
     "stats",
     "health",
@@ -142,6 +143,7 @@ def nav(*names):
 def dashboard():
     return nav(
         "stats",
+        "screen",
         "health",
         "errors",
         "backup",
@@ -158,9 +160,11 @@ def private_link(bot):
 
 def pages(update, ctx):
     if update.effective_chat.type != "private":
+        if owner_access.verified(update,ctx):
+            return {"home": ("Owner group", ("dashboard","health","errors","screen","videos","dl","disk","quality","audio","reels","help")),
+                    "owner": ("Owner tools", OWNER),
+                    "work": PUBLIC["work"], "info": PUBLIC["info"]}
         names = ("videos", "find", "help")
-        if reels.allowed(update, ctx):
-            names += ("dl", "disk", "audio", "quality", "summary", "caption", "lyrics", "reels")
         return {"home": ("Group tools", names)}
     result = dict(PUBLIC)
     if panel.owner(update, ctx):
@@ -366,13 +370,6 @@ async def audio_menu(update, ctx):
 
 
 async def reels_menu(update, ctx):
-    if panel.owner(update, ctx):
-        return await send(
-            update,
-            ctx,
-            "Reels play in a separate support group topic.",
-            nav("group", "videos"),
-        )
     if not await media_access(update, ctx):
         return
     if ctx.args:
@@ -388,9 +385,7 @@ async def allowed_input(update, ctx, key):
         return True
     if key == "broadcast":
         return panel.owner(update, ctx)
-    return (
-        key in ASK and not (key == "reels" and dm) and await media_access(update, ctx)
-    )
+    return key in ASK and await media_access(update, ctx)
 
 
 async def invoke(update, ctx, command, argument=""):
@@ -541,10 +536,10 @@ async def choose(update, ctx):
             )
         await q.answer()
         return await prompt(update, ctx, key)
-    if action=="make" and key in ("split","single") and panel.owner(update,ctx):
+    if action=="make" and key in ("split","single") and (panel.owner(update,ctx) or owner_access.verified(update,ctx)):
         await q.answer()
         return await invoke(update,ctx,"large","on" if key=="split" else "off")
-    if action=="make" and key in ("check","show","hide") and panel.owner(update,ctx):
+    if action=="make" and key in ("check","show","hide") and (panel.owner(update,ctx) or owner_access.verified(update,ctx)):
         await q.answer()
         if key=="check":
             return await invoke(update,ctx,"sources","check")
@@ -552,10 +547,14 @@ async def choose(update, ctx):
     if action == "make" and key == "backup" and panel.owner(update, ctx):
         await q.answer()
         return await invoke(update, ctx, "backup", "confirm")
+    if action == "go" and not dm and owner_access.verified(update,ctx) and key in owner_access.PRIVATE:
+        await q.answer("Opening in your private bot chat.")
+        return await invoke(update,ctx,key)
     if action == "go":
         names = {n for _, items in allowed.values() for n in items}
         if (
             not dm
+            and not owner_access.verified(update,ctx)
             and key not in ("videos", "find", "help")
             and not await media_access(update, ctx)
         ):
@@ -564,6 +563,8 @@ async def choose(update, ctx):
             await q.answer()
             return await invoke(update, ctx, key)
     if action == "auto" and key in ("on", "off") and await media_access(update, ctx):
+        if not dm and not m.is_topic_message:
+            return await q.answer("Use a separate topic for automatic downloads.",show_alert=True)
         place = 0 if dm else m.message_thread_id
         db = ctx.bot_data["db"]
         if key == "on":
@@ -575,7 +576,6 @@ async def choose(update, ctx):
     if (
         action == "play"
         and key == "next"
-        and not dm
         and await media_access(update, ctx)
     ):
         await q.answer()

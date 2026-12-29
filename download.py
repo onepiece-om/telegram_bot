@@ -135,8 +135,10 @@ def public_video_link(base, doc, *, player_only=False):
         ext = urlsplit(target).path.lower()
         # A visible download action may point to a URL with no filename.
         # The response still has to identify a video and pass the media check.
-        explicit = (el.name == "a" and label in ("download video", "download mp4")) or (
-            el.name=="source" and el.get("type","").partition(";")[0].strip().lower()=="video/mp4"
+        mime = el.get("type","").partition(";")[0].strip().lower()
+        explicit = (
+            (el.name == "a" and label in ("download video", "download mp4"))
+            or (el.name in ("video","source") and mime in ("","video/mp4"))
         )
         if ext.endswith((".mp4", ".webm", ".m4v", ".mov", ".mkv")) or (
             el.has_attr("download") and not ext.endswith((".apk", ".exe", ".zip", ".html"))
@@ -165,9 +167,13 @@ def embedded_url(base, body, inside, hint=None):
     """Support a single ordinary same-origin video player, never script URLs."""
     doc = BeautifulSoup(body, "html.parser")
     if doc.find("input", type="password") or doc.find("base", href=True):
+        if hint is not None and diskwala(base):
+            hint["reason"] = "DW-LOGIN" if doc.find("input",type="password") else "DW-PAGE"
         return None
     if hint is not None and diskwala(base):
         hint["download"] = public_video_link(base, doc)
+        if not hint["download"]:
+            hint["reason"] = "DW-PLAYER" if doc.select_one("video, iframe[src], a[download]") else "DW-PAGE"
     if inside:
         videos = doc.select("video")
         if len(videos) != 1:
@@ -200,6 +206,8 @@ async def html_hint(r, url, inside, hint=None):
     async for chunk in r.content.iter_chunked(32768):
         buf.extend(chunk)
         if len(buf) > 750_000:
+            if hint is not None:
+                hint["reason"]="DW-PAGE-LIMIT"
             return None
     return await asyncio.to_thread(embedded_url, url, buf.decode("utf-8", "replace"), inside, hint)
 
@@ -257,6 +265,8 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
             if r.status in (301, 302, 303, 307, 308):
                 target = urljoin(url, r.headers.get("Location", ""))
                 if app_share and not diskwala(target):
+                    if hint is not None:
+                        hint["reason"] = "DW-REDIRECT"
                     return None
                 if video_only and not app_share:
                     # Accept only a public HTTPS file redirect on this DiskWala origin.
@@ -816,10 +826,12 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             if disk and path is None:
                 # The official app page can embed an unrelated tutorial or ad.
                 # Never give that page to a generic video extractor.
-                panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video · DW-NOFILE")
+                issue = ("DW-RESPONSE" if hint.get("download") else
+                         "DW-PLAYER" if hint.get("frame") else hint.get("reason","DW-NOFILE"))
+                panel.error(ctx.bot_data,ctx.bot.id,"DiskWala "+issue)
                 LOG.info("DiskWala did not supply a public video")
                 if guided and share:
-                    await disk_import.prompt(ctx, chat, topic, url, local_only=True)
+                    await disk_import.prompt(ctx, chat, topic, url, local_only=True, issue=issue)
                 return
             if path is None:
                 try:

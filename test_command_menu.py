@@ -117,7 +117,7 @@ class Menus(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[-1][0], "answerCallbackQuery")
             self.assertIn("Unavailable", calls[-1][1]["text"])
         self.assertFalse(download.is_download_topic(self.db, 16, 0))
-        calls = await self.tap("pick:go:dashboard", topic=7)
+        calls = await self.tap("pick:go:dashboard", topic=7, uid=16)
         self.assertFalse(any(n == "sendMessage" for n, _ in calls))
         self.assertIn(
             "Unavailable",

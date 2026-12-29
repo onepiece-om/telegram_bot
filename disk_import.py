@@ -52,8 +52,7 @@ async def safe(ctx, chat, topic):
     if chat > 0:
         return chat == owner
     return bool(
-        topic.get("message_thread_id")
-        and support.inbox_id(ctx) == chat
+        (support.inbox_id(ctx) == chat or getattr(ctx, "owner_room", None) == chat)
         and await support.private_pair(ctx, chat)
     )
 
@@ -68,7 +67,17 @@ def remove(ctx, chat, topic, ref):
         ).rowcount
 
 
-async def prompt(ctx, chat, topic, url, *, local_only=False):
+ISSUES = {
+    "DW-PAGE": "The share page exposed no supported public video.",
+    "DW-PLAYER": "Player found, but no single supported same-site video.",
+    "DW-LOGIN": "Page includes a sign-in form. No login attempted.",
+    "DW-RESPONSE": "Download link returned no supported video.",
+    "DW-REDIRECT": "Share redirects outside DiskWala. Redirect stopped.",
+    "DW-PAGE-LIMIT": "Page exceeds the safe inspection limit.",
+}
+
+
+async def prompt(ctx, chat, topic, url, *, local_only=False, issue="DW-NOFILE"):
     ref = digest(url)
     if not ref or not await safe(ctx, chat, topic):
         return
@@ -77,7 +86,8 @@ async def prompt(ctx, chat, topic, url, *, local_only=False):
     if local_only:
         # Never share a link with a second bot in guided mode.
         args = {
-            "text": PROMPT + "\nDW-NOFILE · Open DiskWala. If Gallery download is enabled, "
+            "text": PROMPT + "\nDW-NOFILE · " + (issue+" · "+ISSUES[issue]+"\n" if issue in ISSUES else "")
+                    + "Open DiskWala. If Gallery download is enabled, "
                     "reply here with one permitted video within 1 hour. "
                     "Reuse with /dl LINK for 7 days in this chat and topic. "
                     "Use /dl forget LINK to unlink. Your upload stays in Telegram.",
