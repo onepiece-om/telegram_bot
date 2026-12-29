@@ -1,16 +1,16 @@
-# FindBuddy Plus · one installation
+# FindBuddy FreeLink · one installation
 
-Upload FindBuddy-Plus.zip to your GitHub Codespaces repository root on main. Leave it zipped. It includes the earlier DiskCheck changes. No other patch should be applied afterwards.
+Upload FindBuddy-FreeLink.zip to your GitHub Codespaces repository root on main. Leave it zipped. It includes the earlier DiskCheck and Plus changes. No other patch should be applied afterwards.
 
 Optional preview only
 
-    python3 FindBuddy-Plus.zip --test
+    python3 FindBuddy-FreeLink.zip --test
 
 One combined push, including tests
 
-    python3 FindBuddy-Plus.zip --push
+    python3 FindBuddy-FreeLink.zip --push
 
-Run the second command once when ready. It checks the source files, runs all 277 local tests in a temporary folder without production data, then fetches main, makes one commit and verifies the remote revision. It stops on an incompatible base or tracked local edits. It never force-pushes. A successful push deletes only the untracked installer matching the original filename. If GitHub accepts the push, the existing auto-updater may deploy it. A failed test never triggers a push.
+Run the second command once when ready. It checks the source files, runs all 284 local tests in a temporary folder without production data, then fetches main, makes one commit and verifies the remote revision. It stops on an incompatible base or tracked local edits. It never force-pushes. A successful push deletes only the untracked installer matching the original filename. If GitHub accepts the push, the existing auto-updater may deploy it. A failed test never triggers a push.
 
 ## Oracle Ubuntu
 
@@ -42,3 +42,7 @@ Single uploads up to the configured 1900 MiB cap still need an actual local Tele
 ## Public controls and safety
 
 /language selects Hindi, English or the default Hinglish for main menus, common navigation, job consent and selected prompts in private chat. The choice is stored separately from /match. Technical diagnostics, some secondary screens, external listings and chat messages retain their original language. /chat uses stricter contact filtering, including short split fragments over 60 seconds. Filter context stays in memory and resets for a new match. City remains optional. Users should keep it hidden. Declared age is not verified. Filters can miss obfuscated details or reject innocent messages. Block and report remain available. Existing age and media restrictions remain in place.
+
+## Free DiskWala checks
+
+In the owner DM, try /disk LINK. A single public video can be sent without a caption. This version also checks same-site Download video actions and MP4 sources without a filename extension, and MP4 filenames in server attachment headers. DW-DNS indicates a name lookup failure after retry. DW-NOFILE means no single supported public file was found. It does not tell you whether Gallery download is enabled in the app. App-only links still require the manual step above. The tests use simulated HTTP and Telegram responses with generated media. They do not check a specific live link.

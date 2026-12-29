@@ -117,7 +117,12 @@ def public_video_link(base, doc):
     for el in doc.select("a[href], video[src], video source[src]"):
         if el.find_parent(["template", "noscript"]) or el.has_attr("hidden") or el.has_attr("disabled"):
             continue
-        if el.name == "a" and not el.has_attr("download") and el.get_text(" ", strip=True).lower() not in {
+        if el.find_parent(attrs={"hidden":True}) or el.find_parent(attrs={"aria-hidden":"true"}):
+            continue
+        if el.get("aria-disabled")=="true" or el.get("aria-hidden")=="true":
+            continue
+        label=" ".join(el.stripped_strings).strip().casefold()
+        if el.name == "a" and not el.has_attr("download") and label not in {
             "download", "download video", "download file", "download mp4"
         }:
             continue
@@ -125,9 +130,14 @@ def public_video_link(base, doc):
         if not target:
             continue
         ext = urlsplit(target).path.lower()
+        # A visible download action may point to a URL with no filename.
+        # The response still has to identify a video and pass the media check.
+        explicit = (el.name == "a" and label in ("download video", "download mp4")) or (
+            el.name=="source" and el.get("type","").partition(";")[0].strip().lower()=="video/mp4"
+        )
         if ext.endswith((".mp4", ".webm", ".m4v", ".mov", ".mkv")) or (
             el.has_attr("download") and not ext.endswith((".apk", ".exe", ".zip", ".html"))
-        ):
+        ) or (explicit and not Path(ext).suffix and ext.strip("/")):
             choices.add(target)
     return choices.pop() if len(choices) == 1 else None
 
@@ -219,6 +229,10 @@ async def public(url):
         return bool(found) and all(
             ipaddress.ip_address(x[4][0].split("%")[0]).is_global for x in found
         )
+    except socket.gaierror:
+        if diskwala(url) and monitor.CURRENT.get() is not None:
+            raise Temporary("DiskWala DNS lookup failed. Check /sources.")
+        return False
     except (ValueError, OSError):
         return False
 
@@ -256,9 +270,12 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
                 return None
             if disk and r.content_type in ("text/plain", "application/json", "application/problem+json"):
                 raise Failed("DiskWala returned a message instead of a file. Check the original share link.")
+            attachment_name = getattr(getattr(r,"content_disposition",None),"filename",None) or ""
             if (video_only or app_share) and not (r.content_type.startswith("video/") or (
-                r.content_type == "application/octet-stream" and
-                urlsplit(url).path.lower().endswith((".mp4",".webm",".mov",".mkv",".m4v"))
+                r.content_type == "application/octet-stream" and (
+                    urlsplit(url).path.lower().endswith((".mp4",".webm",".mov",".mkv",".m4v"))
+                    or (disk and attachment_name.lower().endswith(".mp4"))
+                )
             )):
                 return None
             # A stream playlist is a list of parts, not the video. yt-dlp joins them.
@@ -730,7 +747,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             # Store a short diagnostic, never the URL or raw extractor errors.
             code = "DW-FAILED"
             for marker, value in (
-                ("HTTP 401", "DW-401"), ("HTTP 403", "DW-403"),
+                ("DNS lookup","DW-DNS"), ("HTTP 401", "DW-401"), ("HTTP 403", "DW-403"),
                 ("HTTP 404", "DW-404"), ("HTTP 410", "DW-410"),
                 ("HTTP 429", "DW-429"), ("File is over", "DW-SIZE"),
                 ("Could not split","DW-SPLIT"), ("No playable MP4", "DW-FORMAT"), ("Telegram", "DW-UPLOAD"),
@@ -791,7 +808,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             if disk and path is None:
                 # The official app page can embed an unrelated tutorial or ad.
                 # Never give that page to a generic video extractor.
-                panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video")
+                panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video · DW-NOFILE")
                 LOG.info("DiskWala did not supply a public video")
                 if guided and share:
                     await disk_import.prompt(ctx, chat, topic, url, local_only=True)

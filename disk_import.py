@@ -77,9 +77,9 @@ async def prompt(ctx, chat, topic, url, *, local_only=False):
     if local_only:
         # Never share a link with a second bot in guided mode.
         args = {
-            "text": PROMPT + "\nNo single supported public video was found. "
-                    "If you have a copy you may share, reply to this message with one video within 1 hour. "
-                    "Its Telegram file ID will work for 7 days in this chat and topic. "
+            "text": PROMPT + "\nDW-NOFILE · Open DiskWala. If Gallery download is enabled, "
+                    "reply here with one permitted video within 1 hour. "
+                    "Reuse with /dl LINK for 7 days in this chat and topic. "
                     "Use /dl forget LINK to unlink. Your upload stays in Telegram.",
             "protect_content": True,
             "reply_markup": InlineKeyboardMarkup([[InlineKeyboardButton("Open in DiskWala", url=url)]]),
@@ -234,6 +234,6 @@ async def register(update, ctx, original):
         text = (
             "Linked for 7 days. Send the same /dl link to get your copy. Your upload stays in Telegram."
             if changed
-            else "Prompt expired or already used. Send the /dl link again."
+            else "Prompt expired or already used. Send /disk LINK again."
         )
     await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
