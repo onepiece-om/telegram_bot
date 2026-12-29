@@ -201,7 +201,7 @@ async def quality(update, ctx):
         if msg.is_topic_message and msg.message_thread_id:
             topic["message_thread_id"] = msg.message_thread_id
         await ctx.bot.send_message(
-            chat_id=chat.id, text=text, reply_markup=kb, protect_content=True, **topic
+            chat_id=chat.id, text=text, reply_markup=kb, **topic
         )
     raise ApplicationHandlerStop
 
@@ -241,7 +241,7 @@ async def settings(update, ctx):
 
         return await edit(q.message, text, kb)
     await ctx.bot.send_message(
-        chat_id=uid, text=text, reply_markup=kb, protect_content=True
+        chat_id=uid, text=text, reply_markup=kb, protect_content=(kind == "match")
     )
 
 

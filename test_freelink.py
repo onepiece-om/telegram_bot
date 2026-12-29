@@ -107,3 +107,19 @@ class FreeLink(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(lookup.await_count,2)
             self.assertIn("DW-DNS",reply["text"])
             self.assertNotIn(fixture.URL,reply["text"])
+
+    async def test_player_mp4_source_without_suffix(self):
+        _, calls = await self.request(b'<iframe src="/player" allowfullscreen></iframe>', {
+            "/player": Page(b'<video><source src="/get/clip" type="video/mp4"></video>'),
+            "/get/clip": Page(self.clip, "video/mp4")})
+        self.assertEqual([n for n,p in calls],["sendVideo"])
+        self.assertNotIn("caption",calls[0][1])
+
+    async def test_hidden_player_and_unrelated_download(self):
+        for body in [b'<video hidden><source src="/get" type="video/mp4"></video>',
+                     b'<video></video><a href="/other.mp4">Download</a>',
+                     b'<video src="/a.mp4"><source src="/b.mp4"></video>']:
+            seen,calls = await self.request(b'<iframe src="/player" allowfullscreen></iframe>',{
+                "/player":Page(body)})
+            self.assertEqual(seen,[fixture.URL, HOST+"/player"])
+            self.assertIn("DW-NOFILE",calls[-1][1]["text"])

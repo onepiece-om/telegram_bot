@@ -24,7 +24,7 @@ class Guided(unittest.IsolatedAsyncioTestCase):
         with patch.object(disk_request, "options", side_effect=AssertionError):
             _, p = await self.dispatch("/disk " + disk.URL)
         self.assertIn("1 hour", p["text"])
-        self.assertTrue(p["protect_content"])
+        self.assertFalse(p.get("protect_content"))
         self.assertIn(disk.URL, str(p["reply_markup"]))
         self.assertNotIn("t.me", str(p))
         self.assertEqual(

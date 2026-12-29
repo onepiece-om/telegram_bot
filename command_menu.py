@@ -224,7 +224,6 @@ async def send(update, ctx, text, kb):
         chat_id=update.effective_chat.id,
         text=text,
         reply_markup=kb,
-        protect_content=True,
         **topic(update.effective_message)
     )
 
@@ -436,7 +435,6 @@ async def prompt(update, ctx, key):
         reply_markup=ForceReply(
             selective=bool(mention), input_field_placeholder="Reply here"
         ),
-        protect_content=True,
         **topic(m)
     )
     pending = ctx.user_data.setdefault("menu_prompts", {})

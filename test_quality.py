@@ -69,7 +69,7 @@ class QualityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(name, "sendMessage")
                 self.assertEqual(data["chat_id"], chat["id"])
                 self.assertEqual(data.get("message_thread_id"), topic)
-                self.assertTrue(data["protect_content"])
+                self.assertFalse(data.get("protect_content"))
                 self.selected(data, "480")
 
     async def test_save_across_chats(self):

@@ -179,7 +179,7 @@ async def ticker(ctx, chat, topic, w):
             if previous != label:
                 if message is None:
                     message = await ctx.bot.send_message(
-                        chat_id=chat, text=label, protect_content=True, **topic
+                        chat_id=chat, text=label, **topic
                     )
                 else:
                     await message.edit_text(label)

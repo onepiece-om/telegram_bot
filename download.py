@@ -99,14 +99,15 @@ DISK_PAGE = (
 )
 
 
-def public_video_link(base, doc):
+def public_video_link(base, doc, *, player_only=False):
     """Only one explicit, visible same-origin download link. Never guess API URLs."""
     if not diskwala(base) or doc.find("base", href=True):
         return None
     choices = set()
     # Some servers publish only a standard Open Graph video or a rel=enclosure.
     # Ignore embeds, JS variables, thumbnails and promotional players.
-    for tag in doc.select('meta[property][content], link[rel~="enclosure"][href]'):
+    metadata = () if player_only else doc.select('meta[property][content], link[rel~="enclosure"][href]')
+    for tag in metadata:
         if tag.name=="meta" and tag.get("property","").lower() not in (
             "og:video","og:video:url","og:video:secure_url"
         ):
@@ -114,10 +115,12 @@ def public_video_link(base, doc):
         target = same_site(base, tag.get("content") or tag.get("href"))
         if target and urlsplit(target).path.lower().endswith((".mp4",".mov",".webm",".m4v",".mkv")):
             choices.add(target)
-    for el in doc.select("a[href], video[src], video source[src]"):
+    elements = ([doc, *doc.select("source[src]")] if player_only
+                else doc.select("a[href], video[src], video source[src]"))
+    for el in elements:
         if el.find_parent(["template", "noscript"]) or el.has_attr("hidden") or el.has_attr("disabled"):
             continue
-        if el.find_parent(attrs={"hidden":True}) or el.find_parent(attrs={"aria-hidden":"true"}):
+        if el.find_parent(attrs={"hidden":True}) or el.find_parent(attrs={"aria-hidden":"true"}) or el.find_parent(attrs={"aria-disabled":"true"}):
             continue
         if el.get("aria-disabled")=="true" or el.get("aria-hidden")=="true":
             continue
@@ -170,6 +173,10 @@ def embedded_url(base, body, inside, hint=None):
         if len(videos) != 1:
             return None
         video = videos[0]
+        if diskwala(base):
+            # Apply the same visible MP4 rules to the player, without scanning
+            # unrelated links or ad metadata around the video.
+            return public_video_link(base, video, player_only=True)
         for item in [video, *video.select("source[src]")]:
             link = same_site(base, item.get("src"))
             if link and urlsplit(link).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v")):
@@ -747,6 +754,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             # Store a short diagnostic, never the URL or raw extractor errors.
             code = "DW-FAILED"
             for marker, value in (
+                ("service temporarily unavailable", "DW-SERVICE"),
                 ("DNS lookup","DW-DNS"), ("HTTP 401", "DW-401"), ("HTTP 403", "DW-403"),
                 ("HTTP 404", "DW-404"), ("HTTP 410", "DW-410"),
                 ("HTTP 429", "DW-429"), ("File is over", "DW-SIZE"),
@@ -761,7 +769,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             panel.error(ctx.bot_data, ctx.bot.id, "DiskWala " + code)
             if guided and await disk_import.safe(ctx, chat, topic):
                 await ctx.bot.send_message(chat_id=chat, text=code+" · "+text,
-                                           protect_content=True, **topic)
+                                           **topic)
             return
         if "boot" in ctx.bot_data:panel.error(ctx.bot_data,ctx.bot.id,"Media download failed")
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)

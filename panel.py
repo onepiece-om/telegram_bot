@@ -122,6 +122,45 @@ def error(data, bot, kind):
         pass
 
 
+def last_disk_error(db, bot):
+    """Return the most recent retained DiskWala error without any share data."""
+    row = db.execute(
+        "SELECT at,kind FROM fb_errors WHERE bot=? AND kind LIKE 'DiskWala %' "
+        "ORDER BY rowid DESC LIMIT 1", (bot,)
+    ).fetchone()
+    if not row:
+        return ""
+    at, kind = row
+    code = kind.split()[-1]
+    if "no public video" in kind:
+        code = "DW-NOFILE"
+    notes = {
+        "DW-NOFILE": "No single supported public file found. App-only links need a permitted copy.",
+        "DW-DNS": "Server could not resolve DiskWala. Check /sources.",
+        "DW-401": "Sign-in required. Use a public download.",
+        "DW-403": "Access denied by DiskWala. Check the creator's download settings.",
+        "DW-404": "File or page not found. Check the original link.",
+        "DW-410": "Link expired or removed. Request a new link.",
+        "DW-429": "Rate limited. Wait before trying again.",
+        "DW-SIZE": "File exceeds the limit. Check /large for MP4 splitting.",
+        "DW-SPLIT": "Cannot split this file safely. Try a smaller MP4.",
+        "DW-FORMAT": "Not a playable MP4. Check the original file.",
+        "DW-UPLOAD": "Telegram could not complete delivery. Check /health.",
+        "DW-TIMEOUT": "Request timed out. Retry later.",
+        "DW-NET": "Network request failed. Check /sources.",
+        "DW-SERVICE": "DiskWala temporarily unavailable. Retry later.",
+        "DW-URL": "Unsupported link or redirect. Check the share URL.",
+        "DW-IO": "Server file error. Check /health.",
+        "DW-STORAGE": "Low server storage. Check /health.",
+        "DW-SCOPE": "Could not verify the topic. Try the owner DM.",
+        "DW-FAILED": "Try /disk with the original link in your private chat.",
+    }
+    if code not in notes:
+        code = "DW-FAILED"
+    when = datetime.fromtimestamp(at, v.IST).strftime("%d %b %H:%M IST")
+    return f"Last DiskWala error · {when}\n{code} · {notes[code]}\n\n"
+
+
 def subscribers(db, kind):
     return [
         uid
@@ -226,7 +265,7 @@ async def command(update, ctx):
                 async def check():
                     try:
                         await monitor.probe(d)
-                        await msg.reply_text(monitor.sources(d),reply_markup=kb,protect_content=True)
+                        await msg.reply_text(monitor.sources(d),reply_markup=kb)
                     except Exception as exc:
                         error(d,bot,"Status check "+type(exc).__name__)
                     finally:
@@ -275,7 +314,7 @@ async def command(update, ctx):
             "SELECT at,kind FROM fb_errors WHERE bot=? ORDER BY rowid DESC LIMIT 12",
             (bot,),
         )
-        text = "Recent errors · IST\n" + (
+        text = last_disk_error(db, bot) + "Recent errors · IST\n" + (
             "\n".join(
                 f"{datetime.fromtimestamp(t,v.IST):%d %b %H:%M} · {k}" for t, k in rows
             )
@@ -335,7 +374,7 @@ async def command(update, ctx):
                 ]
             )
     await msg.reply_text(
-        text, reply_markup=kb, disable_web_page_preview=True, protect_content=True
+        text, reply_markup=kb, disable_web_page_preview=True
     )
 
 

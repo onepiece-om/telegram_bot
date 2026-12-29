@@ -81,7 +81,6 @@ async def prompt(ctx, chat, topic, url, *, local_only=False):
                     "reply here with one permitted video within 1 hour. "
                     "Reuse with /dl LINK for 7 days in this chat and topic. "
                     "Use /dl forget LINK to unlink. Your upload stays in Telegram.",
-            "protect_content": True,
             "reply_markup": InlineKeyboardMarkup([[InlineKeyboardButton("Open in DiskWala", url=url)]]),
         }
     else:
