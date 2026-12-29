@@ -32,6 +32,8 @@ from telegram.ext import (
 )
 
 import command_menu as cm
+import monitor
+import interface
 import alerts
 import career
 import panel
@@ -60,6 +62,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 SIZE = 5
 MENU = "Send a title or choose a category."
 HELP = """FindBuddy
+/language · Hindi, English or Hinglish menus
 /commands · Browse tools and open a menu
 /start or /menu · Choose a section
 /videos · Search your channels and online sources
@@ -777,12 +780,15 @@ async def start(app):
     visitors.setup(app)
     panel.setup(app.bot_data)
     app.bot_data["bot_id"]=app.bot.id
+    monitor.setup(app.bot_data)
     extras.setup(app.bot_data["db"])
+    if isinstance(app.bot,interface.MenuBot):
+        app.bot.attach_ui(app.bot_data["db"])
     if app.bot_data.get("support_owner"):
         app.bot_data["visitor_task"] = asyncio.create_task(visitors.worker(app))
     job_updates.setup(app.bot_data["db"])
     prefs.setup(app.bot_data["db"])
-    app.bot_data["feed_cache"] = {}
+    app.bot_data["feed_cache"] = {"watch":app.bot_data}
     room = app.bot_data["room"] = random_chat.Room(app.bot, app.bot_data["db"])
     room.task = asyncio.create_task(room.housekeeping())
     alerts.setup(app.bot_data["db"])
@@ -790,6 +796,7 @@ async def start(app):
         app.bot_data["alert_task"] = asyncio.create_task(alerts.worker(app))
     app.bot_data["session"] = aiohttp.ClientSession()
     if app.bot_data.get("enable_refresh"):
+        app.bot_data["monitor_task"]=asyncio.create_task(monitor.periodic(app.bot_data))
         app.bot_data["dl_task"] = asyncio.create_task(download.worker(app))
     if app.bot_data.get("enable_refresh"):
         app.bot_data["refresh_job"] = asyncio.create_task(
@@ -820,6 +827,10 @@ async def start(app):
 
 
 async def stop(app):
+    for task in (app.bot_data.get('monitor_task'),app.bot_data.get('live_probe')):
+        if task:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
     if dl_task := app.bot_data.get("dl_task"):
         dl_task.cancel()
         await asyncio.gather(dl_task, return_exceptions=True)
@@ -875,13 +886,13 @@ async def receive_forward(update, ctx):
 
 
 def build(token, request=None):
-    builder = Application.builder().token(token).post_init(start).post_shutdown(stop)
+    options={}
     if request:
-        builder.request(request).get_updates_request(request)
+        options.update(request=request,get_updates_request=request)
     elif server := os.getenv("BOT_API_URL", "").rstrip("/"):
-        builder.base_url(server + "/bot").base_file_url(server + "/file/bot")
-        builder.local_mode(True)
-    app = builder.build()
+        options.update(base_url=server+"/bot",base_file_url=server+"/file/bot",local_mode=True)
+    bot=interface.MenuBot(token,**options)
+    app=Application.builder().bot(bot).post_init(start).post_shutdown(stop).build()
     app.bot_data["enable_refresh"] = request is None
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE,
         disk_request.guard_bot),group=-7)
@@ -905,6 +916,7 @@ def build(token, request=None):
     )
     app.add_handler(CallbackQueryHandler(song_text.select, pattern=r"^song:[0-9a-f]{12}:[0-4]$"))
     dm=filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE
+    app.add_handler(CommandHandler("language", interface.language, filters=dm))
     app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=dm))
     app.add_handler(CallbackQueryHandler(panel.confirm, pattern=r"^cast:(?:send|cancel):[a-f0-9]{12}$"))
     # Only quality crosses chat boundaries. Handle it before support and chat relays.

@@ -17,7 +17,7 @@ def home():
             [btn("💼 Jobs", "jobs"), btn("💬 Random Chat", "chat")],
             [B("Chat preferences", callback_data="pref:match:open"), B("Alerts",callback_data="career:alerts")],
             [btn("Help", "help"), B("Support", callback_data="sup:open")],
-            [B("All commands", callback_data="pick:page:home")],
+            [B("All commands", callback_data="pick:page:home"),B("Language / भाषा",callback_data="pick:go:language")],
         ]
     )
 

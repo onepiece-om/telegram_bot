@@ -148,6 +148,8 @@ class Entry:
     gender: str = "Not shared"
     age: int = 0
     city: str = ""
+    guard_tail: str = field(default="",repr=False)
+    guard_time: float = 0
     peer: int = 0
     started: float = 0
     seen: float = field(default_factory=now)
@@ -353,6 +355,7 @@ class Room:
     async def youth_gender(self, p):
         p.gender = "Not shared"
         p.city = ""
+        p.guard_tail=""
         p.move("gender")
         await self.say(
             p.uid,
@@ -361,7 +364,7 @@ class Room:
         )
 
     async def youth_city(self, p, retry=False):
-        prompt = "3/3 · City (optional)\nType a large city near you, like Patna or Dubai. Never send your neighbourhood, school, address or GPS."
+        prompt = "3/3 · City (optional)\nKeep your city hidden for privacy. If you choose to share, type only a large city. Never send your neighbourhood, school, address or GPS."
         if retry:
             prompt = "City not recognised. Use a large city name only, or hide it."
         await self.say(
@@ -371,6 +374,7 @@ class Room:
         )
 
     async def youth_preview(self, p, city):
+        p.guard_tail=""
         p.city = city
         p.move("confirm")
         await self.say(
@@ -670,6 +674,8 @@ class Room:
         sid = token()
         for me, peer in ((p, q), (q, p)):
             me.move("active", sid)
+            me.guard_tail=""
+            me.guard_time=0
             me.peer = peer.uid
         for me, peer in ((q, p), (p, q)):
             me.status = (
@@ -841,6 +847,14 @@ class Room:
 
     async def youth_relay(self, p, q, msg):
         text = safety.plain_text(msg.text, msg.entities)
+        if text:
+            stamp=now()
+            previous=p.guard_tail if stamp-p.guard_time<60 else ""
+            if safety.split_contact(previous,text):
+                text=None
+            else:
+                p.guard_tail=(previous+" "+text)[-90:]
+                p.guard_time=stamp
         if text:
             await self.youth_send(p, q, text)
         else:

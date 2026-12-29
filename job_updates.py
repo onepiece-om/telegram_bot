@@ -382,6 +382,8 @@ async def sync(session, db, cache):
         cache[("vacancy", sr.NAME)] = (time.monotonic() + v.TTL, jobs)
     cache["sync_time"] = time.monotonic()
     cache["sync_failed"] = not bool(rows)
+    import monitor
+    monitor.stamp(cache.get("watch",{}),"Sarkari sync",f"{len(rows)} notices",bool(rows))
     return len(rows)
 
 

@@ -490,6 +490,19 @@ def government_rows(source, doc):
 
 
 async def feed(session, cache, source, fetch):
+    import monitor
+    old=cache.get(("vacancy",source))
+    try:
+        result=await _load_feed(session, cache, source, fetch)
+    except Exception as exc:
+        monitor.stamp(cache.get("watch",{}),source,type(exc).__name__[:32],False)
+        raise
+    if cache.get(("vacancy",source)) is not old:
+        monitor.stamp(cache.get("watch",{}),source,f"{len(result)} rows",bool(result))
+    return result
+
+
+async def _load_feed(session, cache, source, fetch):
     key = ("vacancy", source)
     if key in cache and cache[key][0] > time.monotonic():
         return cache[key][1]

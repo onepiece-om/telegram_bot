@@ -68,6 +68,8 @@ async def observe(update, ctx):
                 (ctx.bot.id, marker),
             ).rowcount
         if added:
+            import monitor
+            monitor.count(data,"new")
             data["visitor_event"].set()
     except sqlite3.Error:
         LOG.warning("Could not update visitor counter")

@@ -18,6 +18,7 @@ from telegram.error import BadRequest
 
 import channel
 import disk_import
+import monitor
 import download
 import extras
 import panel
@@ -45,7 +46,7 @@ PUBLIC = {
             "dl",
             "caption",
             "support",
-            "help",
+            "help","language",
         ),
     ),
     "work": (
@@ -58,7 +59,8 @@ PUBLIC = {
     ),
 }
 OWNER = (
-    "dashboard",
+    "dashboard", "sources", "queue", "growth", "progress", "large",
+    "disk",
     "stats",
     "health",
     "errors",
@@ -88,6 +90,7 @@ LABELS = dict(
     govt="Government",
     private="Private jobs",
     dl="Download",
+    disk="DiskWala", large="Large videos", language="Language / भाषा",
     match="Chat preferences",
     chat="Random chat",
     paysupport="Payment help",
@@ -101,6 +104,7 @@ LABELS = dict(
 )
 ASK = dict(
     dl="Send a supported video link.",
+    disk="Send a DiskWala /app/ link you have permission to download.",
     audio="Send a video link you have permission to convert.",
     summary="Send a video link for an English summary.",
     hindi="Send a video link for a Hindi summary.",
@@ -144,7 +148,7 @@ def dashboard():
         "broadcast",
         "group",
         "quality",
-        "history",
+        "history", "sources", "queue", "growth", "progress", "large", "disk",
     )
 
 
@@ -156,7 +160,7 @@ def pages(update, ctx):
     if update.effective_chat.type != "private":
         names = ("videos", "find", "help")
         if reels.allowed(update, ctx):
-            names += ("dl", "audio", "quality", "summary", "caption", "lyrics", "reels")
+            names += ("dl", "disk", "audio", "quality", "summary", "caption", "lyrics", "reels")
         return {"home": ("Group tools", names)}
     result = dict(PUBLIC)
     if panel.owner(update, ctx):
@@ -288,6 +292,7 @@ def media_keys(kind, owner, auto=False):
                 ]
             )
             keys.append([go("audio"), go("summary")])
+            keys.append([go("disk")])
     elif kind == "audio":
         keys.append([button("Video link → Audio", "ask:audio"), go("dl")])
     elif kind == "reels":
@@ -328,7 +333,27 @@ async def download_menu(update, ctx):
         text += " · Auto " + ("on" if auto else "off")
     else:
         text += " · YouTube, Instagram or Facebook"
-    await send(update, ctx, text, media_keys("dl", owner, auto))
+    keys=media_keys("dl",owner,auto)
+    if owner and m.chat_id>0:
+        keys=K([*keys.inline_keyboard[:-1],[go("large"),go("progress")],keys.inline_keyboard[-1]])
+    return await send(update,ctx,text,keys)
+
+
+async def disk_menu(update, ctx):
+    if not await media_access(update, ctx):
+        return
+    m = update.message
+    if not ctx.args:
+        mode=" (per file)" if download.LOCAL else " per file · /large for parts"
+        text = (f"DiskWala · Owner only\nVideo upload limit · {download.LIMIT // 1048576} MiB{mode}\n"
+                "Use a free public /app/ link. If there is no supported video, you can link your own copy. "
+                "This command does not contact other bots.")
+        return await send(update, ctx, text, K([[button("Check link", "ask:disk")], [go("dl")]]))
+    if len(ctx.args) != 1 or not disk_import.digest(ctx.args[0]):
+        return await send(update, ctx, "Use an HTTPS DiskWala /app/ link with a 24-character file ID, without a query string.", K([[button("Try again", "ask:disk")]]))
+    if monitor.full(ctx.bot_data,True):
+        return await send(update, ctx, "Download queue full. Try again shortly.", K([[go("disk")]]))
+    ctx.application.create_task(download.job(ctx, m.chat_id, topic(m), ctx.args[0], guided=True))
 
 
 async def audio_menu(update, ctx):
@@ -458,7 +483,7 @@ async def consume(update, ctx):
         not value
         or value.startswith("/")
         or (
-            key in {"dl", "audio", "lyrics", "summary", "hindi"}
+            key in {"dl", "disk", "audio", "lyrics", "summary", "hindi"}
             and (len(value.split()) != 1 or not download.first_link(value))
         )
     ):
@@ -499,6 +524,9 @@ async def choose(update, ctx):
     action, _, key = q.data[5:].partition(":")
     allowed = pages(update, ctx)
     dm = m.chat.type == "private"
+    if action=="ui" and dm and key in ("en","hi","default"):
+        await q.answer()
+        return await invoke(update,ctx,"language",key)
     if action == "page" and key in allowed:
         await q.answer()
         text, kb = screen(update, ctx, key)
@@ -515,6 +543,14 @@ async def choose(update, ctx):
             )
         await q.answer()
         return await prompt(update, ctx, key)
+    if action=="make" and key in ("split","single") and panel.owner(update,ctx):
+        await q.answer()
+        return await invoke(update,ctx,"large","on" if key=="split" else "off")
+    if action=="make" and key in ("check","show","hide") and panel.owner(update,ctx):
+        await q.answer()
+        if key=="check":
+            return await invoke(update,ctx,"sources","check")
+        return await invoke(update,ctx,"progress","on" if key=="show" else "off")
     if action == "make" and key == "backup" and panel.owner(update, ctx):
         await q.answer()
         return await invoke(update, ctx, "backup", "confirm")
@@ -563,6 +599,7 @@ def register(app):
     app.add_handler(CallbackQueryHandler(choose, pattern=r"^pick:"))
     for cmd, fn in [
         ("dl", download_menu),
+        ("disk", disk_menu),
         ("audio", audio_menu),
         ("reels", reels_menu),
     ]:

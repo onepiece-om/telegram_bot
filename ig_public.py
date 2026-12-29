@@ -408,6 +408,8 @@ async def fallback(url, folder, limit, public, too_big):
             with path.open("xb") as f:
                 async for chunk in r.content.iter_chunked(65536):
                     size += len(chunk)
+                    import monitor
+                    monitor.progress(size,getattr(r,'content_length',None))
                     if size > limit:
                         raise too_big()
                     f.write(chunk)

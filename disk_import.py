@@ -68,33 +68,44 @@ def remove(ctx, chat, topic, ref):
         ).rowcount
 
 
-async def prompt(ctx, chat, topic, url):
+async def prompt(ctx, chat, topic, url, *, local_only=False):
     ref = digest(url)
     if not ref or not await safe(ctx, chat, topic):
         return
     db = ctx.bot_data["db"]
     prune(db)
-    import disk_request
+    if local_only:
+        # Never share a link with a second bot in guided mode.
+        args = {
+            "text": PROMPT + "\nNo single supported public video was found. "
+                    "If you have a copy you may share, reply to this message with one video within 1 hour. "
+                    "Its Telegram file ID will work for 7 days in this chat and topic. "
+                    "Use /dl forget LINK to unlink. Your upload stays in Telegram.",
+            "protect_content": True,
+            "reply_markup": InlineKeyboardMarkup([[InlineKeyboardButton("Open in DiskWala", url=url)]]),
+        }
+    else:
+        import disk_request
 
-    note = (
-        "Send once shares this link with a third party."
-        if disk_request.enabled(ctx)
-        else "Draft opens a third-party chat. Only Send shares the link."
-    )
-    args = {
-        "text": PROMPT
-        + "\n"
-        + note
-        + "\nOptional video reply saves its ID for 7 days.",
-        "reply_markup": disk_request.options(ctx, url),
-    }
+        note = (
+            "Send once shares this link with a third party."
+            if disk_request.enabled(ctx)
+            else "Draft opens a third-party chat. Only Send shares the link."
+        )
+        args = {
+            "text": PROMPT
+            + "\n"
+            + note
+            + "\nOptional video reply saves its ID for 7 days.",
+            "reply_markup": disk_request.options(ctx, url),
+        }
     key = (*scope(ctx, chat, topic), ref)
     prior = db.execute(
         "SELECT prompt,fid,kind FROM dw_owner WHERE " + COLUMNS + " AND ref=?", key
     ).fetchone()
     if prior and (prior[1] or prior[2] == "attempted"):
         return
-    if prior and prior[0]:
+    if prior and prior[0] and not local_only:
         # Keep the original message ID so previous replies stay valid.
         try:
             await ctx.bot.edit_message_text(chat_id=chat, message_id=prior[0], **args)

@@ -5,10 +5,11 @@ from pathlib import Path
 from datetime import datetime
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from telegram.error import TelegramError
+import monitor
 import chat_safety
 import vacancies as v
 
-NAMES = ("dashboard", "stats", "health", "errors", "backup", "broadcast", "announce")
+NAMES = ("large","sources","queue","progress","growth","dashboard", "stats", "health", "errors", "backup", "broadcast", "announce")
 
 
 def setup(data):
@@ -202,7 +203,49 @@ async def command(update, ctx):
     name = parts[0].split("@")[0][1:].lower()
     import command_menu as cm
     kb = cm.nav("dashboard","health","stats","errors")
-    if name == "dashboard":
+    if name=="large":
+        import extras,download
+        if parts[1:] in (["on"],["off"]) and not download.LOCAL:
+            extras.put(db,uid,"large",parts[1])
+        text=monitor.capacity()
+        if download.LOCAL:
+            text+="\nLocal mode configured. Verify the API service and shared folder before sending a large file."
+            kb=cm.nav("dashboard","queue")
+        else:
+            text+="\nSplit MP4 · "+extras.get(db,uid,"large","off")+"\nOn allows owner videos up to 450 MiB as separate playable parts. Long keyframe gaps may prevent splitting. Large files use more traffic. For single files use a local Bot API server."
+            kb=K([[cm.button("Split on","make:split"),cm.button("Split off","make:single")],[cm.go("queue"),cm.go("dashboard")]])
+    elif name=="sources":
+        kb=K([[cm.button("Check now","make:check"),cm.go("sources")],[cm.go("dashboard")]])
+        text=monitor.sources(d)
+        if parts[1:]==["check"]:
+            if d.get("probe_busy") or d.get("probe_after",0)>time.monotonic():
+                text="Check running or on cooldown. Refresh with /sources in a minute.\n"+text
+            else:
+                d["probe_busy"]=True
+                d["probe_after"]=time.monotonic()+120
+                async def check():
+                    try:
+                        await monitor.probe(d)
+                        await msg.reply_text(monitor.sources(d),reply_markup=kb,protect_content=True)
+                    except Exception as exc:
+                        error(d,bot,"Status check "+type(exc).__name__)
+                    finally:
+                        d["probe_busy"]=False
+                text="Checking configured sources…"
+                d["live_probe"]=asyncio.create_task(check())
+    elif name=="queue":
+        text=monitor.queue(d)
+        kb=cm.nav("queue","progress","health","dashboard")
+    elif name=="growth":
+        text=monitor.summary(d,True)
+        kb=cm.nav("dashboard","stats","queue","sources")
+    elif name=="progress":
+        import extras
+        if parts[1:] in (["on"],["off"]):
+            extras.put(db,uid,"progress",parts[1])
+        text="Download progress · "+extras.get(db,uid,"progress","off")+"\nPrivate chat only. Percent per stream when its size is known. Status is removed after delivery."
+        kb=K([[cm.button("On","make:show"),cm.button("Off","make:hide")],[cm.go("queue"),cm.go("dashboard")]])
+    elif name == "dashboard":
         kb = cm.dashboard()
         count = lambda sql: db.execute(sql, (bot,)).fetchone()[0]
         total = count("SELECT count(*) FROM visitor_seen WHERE bot=?")
@@ -216,6 +259,7 @@ async def command(update, ctx):
             "SELECT count(*) FROM chat_reports WHERE resolved=0"
         ).fetchone()[0]
         text = f"FindBuddy · Owner\n\nTracked visitors · {total}\nActive 24h · {active}\nActive 7d · {new}\nOpen reports · {reports}\nJob alerts · {len(subscribers(db,'jobs'))}\nAnnouncements · {len(subscribers(db,'news'))}\n\n/stats   /health   /errors\n/backup   /broadcast   /group\n/quality   /history   /audio   /lyrics   /summary\n\n/broadcast previews first. /backup stays on your server."
+        text+="\n\n"+monitor.summary(d)
     elif name == "stats":
         rows = db.execute(
             "SELECT kind,sum(n) FROM fb_metrics WHERE bot=? AND day>=date(?,'-6 days') GROUP BY kind ORDER BY sum(n) DESC",
@@ -225,7 +269,7 @@ async def command(update, ctx):
             "\n".join(f"{k} · {n}" for k, n in rows) or "No activity recorded yet."
         )
     elif name == "health":
-        text = health(d)
+        text = health(d)+"\n"+monitor.capacity()+"\nStarted from · "+d["release"]+"\n/sources · /queue"
     elif name == "errors":
         rows = db.execute(
             "SELECT at,kind FROM fb_errors WHERE bot=? ORDER BY rowid DESC LIMIT 12",

@@ -151,7 +151,11 @@ def plain_text(value, entities=(), *, is_support=False):
             or c.isnumeric()
         ):
             return None
-    if not text.rstrip(".") or CONTACT_WORDS.search(text):
+    # Mixed Latin/Cyrillic or Latin/Greek lookalikes can hide handles.
+    scripts={unicodedata.name(c,"").split(" ")[0] for c in text if c.isalpha()}
+    if "LATIN" in scripts and scripts.intersection({"CYRILLIC","GREEK"}):
+        return None
+    if not text.rstrip(".") or CONTACT_WORDS.search(text) or split_contact("",text):
         return None
     compact = "".join(
         c for c in unicodedata.normalize("NFKD", text.casefold()) if c.isalpha()
@@ -181,3 +185,13 @@ def city_name(value):
         if c.isalpha() or (unicodedata.category(c).startswith("M") and ord(c) > 0x36F)
     )
     return CITIES.get(key)
+
+# Combine short fragments in RAM only, reset per conversation.
+def split_contact(previous, text):
+    sample=unicodedata.normalize("NFKC", previous+" "+text).casefold()
+    compact="".join(c for c in unicodedata.normalize("NFKD",sample) if c.isalpha())
+    return bool(COMPACT.search(compact) or CONTACT_WORDS.search(sample)
+        or len(DIGIT_WORDS.findall(sample))>=3
+        or re.search(r"(?:instagram|instaid|whatsapp|telegr[ae]m|snapid|discord|gmail|callme|sendnumber|sharecontact|whereistay|meraid|meranumber|apnanumber|addressbhej|meetoutside)",compact)
+        or re.search(r"(?:नंबर|नम्बर|नंबरदो|कॉलकर|मुझसेमिलो|इंस्टा|टेलीग्राम|व्हाट्सएप|घरकापता|फोटोभेज|अपनीआईडी)",re.sub(r"\s+","",sample))
+        or re.search(r"(?:\b(?:zero|one|two|three|four|five|six|seven|eight|nine|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ)\s*){3,}",sample))

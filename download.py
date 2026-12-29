@@ -6,6 +6,8 @@ In the group topic, and in the owner's private chat, a pasted link is enough
 after one /dl there. /dl off stops that.
 """
 
+import monitor
+import large_video
 import asyncio
 import ipaddress
 import logging
@@ -236,10 +238,14 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
                 if app_share and not diskwala(target):
                     return None
                 if video_only and not app_share:
-                    return None
+                    # Accept only a public HTTPS file redirect on this DiskWala origin.
+                    if not disk or not same_site(url, target):
+                        return None
                 url = target
                 continue
             if r.status != 200:
+                if disk and r.status in (500,502,503,504):
+                    raise Temporary("DiskWala service temporarily unavailable.")
                 if disk and r.status in (401, 403, 404, 410, 429):
                     raise Failed("DiskWala · " + owner_reason(f"HTTP Error {r.status}"))
                 return None
@@ -259,7 +265,7 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
             if ("mpegurl" in r.content_type or r.content_type == "application/dash+xml"
                     or urlsplit(url).path.lower().endswith((".m3u8", ".mpd"))):
                 return None
-            if (r.content_length or 0) > LIMIT:
+            if (r.content_length or 0) > fetch_limit():
                 raise TooBig
             name = (r.content_disposition and r.content_disposition.filename) or unquote(
                 urlsplit(url).path.rsplit("/", 1)[-1]
@@ -272,7 +278,8 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
             with path.open("wb") as f:
                 async for chunk in r.content.iter_chunked(65536):
                     size += len(chunk)
-                    if size > LIMIT:
+                    monitor.progress(size,getattr(r,"content_length",None))
+                    if size > fetch_limit():
                         raise TooBig
                     f.write(chunk)
             if not size:
@@ -332,9 +339,16 @@ def wait_left(db, user):
     return 0
 
 
+def fetch_limit(owner=True):
+    w=monitor.CURRENT.get()
+    if owner and w and w.owner and w.split and not LOCAL:
+        return large_video.CLOUD_MAX
+    return LIMIT if owner else PUBLIC_LIMIT
+
+
 def command(url, folder, owner, cookies=None, info=None):
     """The yt-dlp command line for one download."""
-    limit = LIMIT if owner else PUBLIC_LIMIT
+    limit = fetch_limit(owner)
     # Choose a quality that fits the limit. "<?" keeps formats of unknown size.
     video, audio, whole = (
         f"[filesize<?{int(limit * share)}][filesize_approx<?{int(limit * share)}]"
@@ -368,6 +382,10 @@ def command(url, folder, owner, cookies=None, info=None):
     if info:
         # Instagram supplies its original post caption in the description.
         args += ["--print-to-file", "after_move:%(description|)s", info]
+    if monitor.CURRENT.get():
+        args.remove("--no-progress")
+        args += ["--progress","--newline","--progress-delta","2",
+                 "--progress-template","download:FB_BYTES %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate|0)s"]
     return args + ["--", url]
 
 
@@ -412,6 +430,10 @@ def reason(error):
     return next((say for key, say in REASONS if key in text), "Could not download this link.")
 
 
+class Temporary(Failed):
+    pass
+
+
 class ReelFailure(Failed):
     def __init__(self, problem):
         self.label = ("IG-" + problem.code + " " + problem.trace).strip()[:60]
@@ -440,7 +462,7 @@ async def media(url, folder, owner=True, note=None):
             origin = (problem.code + " " + problem.trace).strip()
             try:
                 path = await ig_public.fallback(
-                    canonical, folder, LIMIT if owner else PUBLIC_LIMIT, public, TooBig
+                    canonical, folder, fetch_limit(owner), public, TooBig
                 )
             except ig_public.Problem as second:
                 second.trace = "public-check after " + origin
@@ -476,7 +498,10 @@ async def _extract(url, folder, owner=True, note=None):
         )
         try:
             async with asyncio.timeout(TIMEOUT if owner else PUBLIC_TIMEOUT):
-                out, err = await proc.communicate()
+                if monitor.CURRENT.get() and isinstance(proc,asyncio.subprocess.Process):
+                    out, err = await monitor.pipes(proc)
+                else:
+                    out, err = await proc.communicate()
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -493,6 +518,9 @@ async def _extract(url, folder, owner=True, note=None):
             raise ig_public.process_problem(out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), proc.returncode)
         if owner and not re.search(r"(?i)HTTP error|restricted|sign in|login required|DRM",error) and re.search(r"(?im)^ERROR: (?:\[generic\] )?Unsupported URL:", error):
             raise NoPlayer(owner_reason(error))
+        if (not re.search(r"(?i)login|restricted|private|HTTP Error 4|DRM|certificate|denied",error)
+                and re.search(r"(?i)timed out|connection reset|HTTP Error (?:500|502|503|504)\b",error)):
+            raise Temporary("Video source temporarily unavailable.")
         message = owner_reason(error) if owner else reason(error)
         LOG.warning("Media extractor failed (code %s)", proc.returncode)
         raise Failed(message)
@@ -543,7 +571,7 @@ async def upload(ctx, chat, topic, path, text=None, *, video_only=False):
     options = dict(chat_id=chat, filename=path.name, read_timeout=TIMEOUT,
                    write_timeout=TIMEOUT, **topic)
     if video_only:
-        options["filename"] = "video.mp4"
+        options["filename"] = path.name if re.fullmatch(r"part-[0-9]{3}\.mp4",path.name) else "video.mp4"
     elif text:
         options["caption"] = text
     video = await details(path) if path.suffix.lower() == ".mp4" else None
@@ -625,8 +653,14 @@ def is_download_topic(db, chat, topic):
 
 def forget(db, chat):
     topics(db)
+    # A negative topic is an explicit opt-out, distinct from first use.
+    remember(db, chat, -1)
+
+
+def remember_first_use(db, chat, topic):
+    topics(db)
     with db:
-        db.execute("DELETE FROM dl_topic WHERE chat=?", (chat,))
+        db.execute("INSERT OR IGNORE INTO dl_topic VALUES(?,?)", (chat, topic))
 
 
 def clean_leftovers():
@@ -648,111 +682,199 @@ async def worker(app):
         await asyncio.sleep(30)
 
 
-async def job(ctx, chat, topic, url, owner=True):
-    limit = LIMIT if owner else PUBLIC_LIMIT
+def job(ctx, chat, topic, url, owner=True, *, guided=False):
+    # Reserve synchronously before handing the task to PTB. No URLs in queue metadata.
+    data=ctx.bot_data
+    if monitor.full(data,owner):
+        return ctx.bot.send_message(chat_id=chat,text="Download queue full. Try later.",**topic)
+    w=monitor.Work(monitor.site_for(url),owner)
+    if data.get("metrics_ready") and owner and not LOCAL:
+        w.split=extras.get(data["db"],data.get("support_owner"),"large")=="on"
+    data.setdefault("video_work",[]).append(w)
+    return run_video(ctx,chat,topic,url,owner,guided,w)
+
+
+async def run_video(ctx,chat,topic,url,owner,guided,w):
+    data=ctx.bot_data
+    token=monitor.CURRENT.set(w)
+    ticker=None
+    try:
+        if owner and chat>0 and data.get("metrics_ready") and extras.get(data["db"],chat,"progress")=="on":
+            ticker=asyncio.create_task(monitor.ticker(ctx,chat,topic,w))
+        async with BUSY:
+            for attempt in (1,2):
+                w.stage="Checking"
+                w.tries=attempt
+                w.total=w.size=0
+                if await attempt_video(ctx,chat,topic,url,owner,guided,w)!="retry":
+                    break
+                monitor.count(data,"retry",w.site)
+                w.stage="Waiting to retry"
+                await asyncio.sleep(1)
+    finally:
+        monitor.CURRENT.reset(token)
+        data["video_work"].remove(w)
+        monitor.count(data,"ok" if w.delivered else "fail",w.site)
+        monitor.stamp(data,"Video · "+w.site,"Sent" if w.delivered else "Failed",w.delivered)
+        if ticker:
+            ticker.cancel()
+            await asyncio.gather(ticker,return_exceptions=True)
+
+
+async def attempt_video(ctx, chat, topic, url, owner, guided, w):
+    limit = fetch_limit(owner)
     disk = owner and diskwala(url)
     ig = reel_text.instagram(url)
     async def say(text):
         if disk:
-            panel.error(ctx.bot_data,ctx.bot.id,"DiskWala unavailable")
-            LOG.warning("DiskWala download unavailable")
+            # Store a short diagnostic, never the URL or raw extractor errors.
+            code = "DW-FAILED"
+            for marker, value in (
+                ("HTTP 401", "DW-401"), ("HTTP 403", "DW-403"),
+                ("HTTP 404", "DW-404"), ("HTTP 410", "DW-410"),
+                ("HTTP 429", "DW-429"), ("File is over", "DW-SIZE"),
+                ("Could not split","DW-SPLIT"), ("No playable MP4", "DW-FORMAT"), ("Telegram", "DW-UPLOAD"),
+                ("DL-TIMEOUT", "DW-TIMEOUT"), ("DL-NETWORK", "DW-NET"),
+                ("DL-URL", "DW-URL"), ("DL-IO", "DW-IO"),
+                ("Not enough free", "DW-STORAGE"), ("private topic", "DW-SCOPE"),
+            ):
+                if marker in text:
+                    code = value
+                    break
+            panel.error(ctx.bot_data, ctx.bot.id, "DiskWala " + code)
+            if guided and await disk_import.safe(ctx, chat, topic):
+                await ctx.bot.send_message(chat_id=chat, text=code+" · "+text,
+                                           protect_content=True, **topic)
             return
         if "boot" in ctx.bot_data:panel.error(ctx.bot_data,ctx.bot.id,"Media download failed")
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
-    async with BUSY:
-        try:
-            share = disk_import.digest(url) if owner else None
-            if share:
-                if not await disk_import.safe(ctx, chat, topic):
-                    await say("Use your private bot chat. Could not verify the private topic.")
-                    return
-                sent = await disk_import.replay(ctx, chat, topic, share)
-                if sent:
-                    expire_later(ctx.bot_data["db"], chat, sent.message_id)
-                    return
-            if FOLDER:
-                os.makedirs(FOLDER, exist_ok=True)
-            if LOCAL and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * limit:
-                await say("Not enough free disk space on the server.")
+    try:
+        share = disk_import.digest(url) if owner else None
+        if share:
+            if not await disk_import.safe(ctx, chat, topic):
+                await say("Use your private bot chat. Could not verify the private topic.")
                 return
-            with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
-                session = ctx.bot_data["session"]
-                path = None
-                note = {}
-                hint = {}
-                clean_reel = ig_public.reel(url)
-                if clean_reel:
-                    url = clean_reel
-                elif owner:
-                    try:
-                        path = await direct(session, url, folder, hint)
-                    except (aiohttp.ClientError, TimeoutError):
-                        pass  # yt-dlp may still manage, for example by acting as a browser.
-                else:
-                    url = await resolve(session, url)
-                if share and path is None and hint.get("frame") and not hint.get("download"):
-                    path = await embedded_file(session, hint["frame"], folder)
-                if owner and path is None and diskwala(url) and hint.get("download"):
-                    path = await direct(session, hint["download"], folder, video_only=True)
-                if disk and path is None:
-                    # The official app page can embed an unrelated tutorial or ad.
-                    # Never give that page to a generic video extractor.
-                    panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video")
-                    LOG.info("DiskWala did not supply a public video")
-                    return
-                if path is None:
-                    try:
-                        quality=ctx.bot_data.get("quality",480) if owner else 480
-                        token=extras.QUALITY.set(quality)
-                        try:
-                            path = await media(url, folder, owner, note)
-                        finally:
-                            extras.QUALITY.reset(token)
-                    except NoPlayer as exc:
-                        if owner and hint.get("frame"):
-                            path = await embedded_file(session, hint["frame"], folder)
-                        if not path:
-                            raise Failed(DISK_PAGE if diskwala(url) else str(exc)) from None
-                if path.stat().st_size > limit:
-                    raise TooBig
-                # The topic may have gained a member while the file was downloading.
-                if (share or (owner and chat < 0)) and not await disk_import.safe(ctx, chat, topic):
-                    return
-                if ig or disk:
-                    sent = await upload(ctx, chat, topic, path, None, video_only=True)
-                else:
-                    sent = await upload(ctx, chat, topic, path, None)
-                if owner and ctx.bot_data.get("support_owner") and "boot" in ctx.bot_data:
-                    extras.record(ctx,url,"Video")
-                if ig:
-                    reel_text.save(ctx.bot_data, chat, topic, sent.message_id, note.get("caption"), KEEP)
+            w.stage="Checking saved copy"
+            sent = await disk_import.replay(ctx, chat, topic, share)
+            if sent:
+                w.delivered=True
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
-        except ReelFailure as err:
-            panel.error(ctx.bot_data, ctx.bot.id, err.label)
-            await ctx.bot.send_message(chat_id=chat, text=str(err), **topic)
-        except Failed as err:
-            msg = str(err)
-            if owner and diskwala(url) and not msg.startswith("DiskWala"):
-                msg = "DiskWala · " + msg
-            await say(msg)
-        except TooBig:
-            await say(f"File is over the {limit // 1048576} MB limit.")
-        except TelegramError:
-            await say("Telegram could not complete this request." if share else "Downloaded, but the upload to Telegram failed.")
-        except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
-            LOG.warning("Download failed (%s)", type(err).__name__)
-            message = "Could not download this link."
-            if owner:
-                if isinstance(err, TimeoutError):
-                    message = "Download timed out (DL-TIMEOUT)."
-                elif isinstance(err, aiohttp.ClientError):
-                    message = "The server could not read the media response (DL-NETWORK)."
-                elif isinstance(err, OSError):
-                    message = "Server file or tool error (DL-IO)."
-                else:
-                    message = "Invalid URL or blocked redirect (DL-URL)."
-            await say(message)
+                return
+        w.stage="Downloading"
+        if FOLDER:
+            os.makedirs(FOLDER, exist_ok=True)
+        if (w.split or LOCAL) and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * limit+128*1048576:
+            await say("Not enough free disk space on the server.")
+            return
+        with tempfile.TemporaryDirectory(prefix=PREFIX, dir=FOLDER) as folder:
+            session = ctx.bot_data["session"]
+            path = None
+            note = {}
+            hint = {}
+            clean_reel = ig_public.reel(url)
+            if clean_reel:
+                url = clean_reel
+            elif owner:
+                try:
+                    path = await direct(session, url, folder, hint)
+                except (aiohttp.ClientError, TimeoutError):
+                    if disk:
+                        raise
+                    pass  # yt-dlp may still manage other providers.
+            else:
+                url = await resolve(session, url)
+            if share and path is None and hint.get("frame") and not hint.get("download"):
+                path = await embedded_file(session, hint["frame"], folder)
+            if owner and path is None and diskwala(url) and hint.get("download"):
+                path = await direct(session, hint["download"], folder, video_only=True)
+            if disk and path is None:
+                # The official app page can embed an unrelated tutorial or ad.
+                # Never give that page to a generic video extractor.
+                panel.error(ctx.bot_data,ctx.bot.id,"DiskWala · no public video")
+                LOG.info("DiskWala did not supply a public video")
+                if guided and share:
+                    await disk_import.prompt(ctx, chat, topic, url, local_only=True)
+                return
+            if path is None:
+                try:
+                    quality=ctx.bot_data.get("quality",480) if owner else 480
+                    token=extras.QUALITY.set(quality)
+                    try:
+                        path = await media(url, folder, owner, note)
+                    finally:
+                        extras.QUALITY.reset(token)
+                except NoPlayer as exc:
+                    if owner and hint.get("frame"):
+                        path = await embedded_file(session, hint["frame"], folder)
+                    if not path:
+                        raise Failed(DISK_PAGE if diskwala(url) else str(exc)) from None
+            if path.stat().st_size > limit:
+                raise TooBig
+            # The topic may have gained a member while the file was downloading.
+            if (share or (owner and chat < 0)) and not await disk_import.safe(ctx, chat, topic):
+                return
+            w.stage="Uploading"
+            if path.stat().st_size>LIMIT:
+                if not w.split:
+                    raise TooBig
+                w.stage="Splitting"
+                try:
+                    parts=await large_video.split(path,LIMIT,details)
+                except large_video.CannotSplit:
+                    raise Failed("Could not split this MP4 safely. Try lower quality or Local API.")
+                for i,part in enumerate(parts,1):
+                    if chat<0 and not await disk_import.safe(ctx,chat,topic):
+                        return
+                    w.stage=f"Uploading {i}/{len(parts)}"
+                    sent=await upload(ctx,chat,topic,part,None,video_only=True)
+                    expire_later(ctx.bot_data["db"],chat,sent.message_id)
+                    if i<len(parts):
+                        await asyncio.sleep(1.1)
+            elif ig or disk:
+                sent = await upload(ctx, chat, topic, path, None, video_only=True)
+            else:
+                sent = await upload(ctx, chat, topic, path, None)
+            w.delivered=True
+            if owner and ctx.bot_data.get("support_owner") and "boot" in ctx.bot_data:
+                extras.record(ctx,url,"Video")
+            if ig:
+                reel_text.save(ctx.bot_data, chat, topic, sent.message_id, note.get("caption"), KEEP)
+            if path.stat().st_size<=LIMIT:
+                expire_later(ctx.bot_data["db"], chat, sent.message_id)
+    except ReelFailure as err:
+        if w.stage=="Downloading" and w.tries==1 and err.label.split()[0]=="IG-NET":
+            return "retry"
+        panel.error(ctx.bot_data, ctx.bot.id, err.label)
+        await ctx.bot.send_message(chat_id=chat, text=str(err), **topic)
+    except Failed as err:
+        if isinstance(err,Temporary) and w.stage=="Downloading" and w.tries==1:
+            return "retry"
+        msg = str(err)
+        if owner and diskwala(url) and not msg.startswith("DiskWala"):
+            msg = "DiskWala · " + msg
+        await say(msg)
+    except TooBig:
+        await say(f"File is over the {limit // 1048576} MB limit.")
+    except TelegramError:
+        await say("Telegram could not complete this request." if share else "Downloaded, but the upload to Telegram failed.")
+    except (ValueError, OSError, TimeoutError, aiohttp.ClientError) as err:
+        if (w.stage=="Downloading" and w.tries==1
+                and isinstance(err,(TimeoutError,aiohttp.ClientConnectionError,aiohttp.ClientPayloadError))
+                and not isinstance(err,(aiohttp.ClientSSLError,aiohttp.ServerFingerprintMismatch))):
+            return "retry"
+        LOG.warning("Download failed (%s)", type(err).__name__)
+        message = "Could not download this link."
+        if owner:
+            if isinstance(err, TimeoutError):
+                message = "Download timed out (DL-TIMEOUT)."
+            elif isinstance(err, aiohttp.ClientError):
+                message = "The server could not read the media response (DL-NETWORK)."
+            elif isinstance(err, OSError):
+                message = "Server file or tool error (DL-IO)."
+            else:
+                message = "Invalid URL or blocked redirect (DL-URL)."
+        await say(message)
 
 
 async def start(update, ctx):
@@ -784,10 +906,8 @@ async def start(update, ctx):
             text = "No saved copy here."
         await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
         return
-    if private and owner and command_used:
-        remember(ctx.bot_data["db"], chat.id, 0)
-    if not private and msg.text.startswith("/") and msg.message_thread_id is not None:
-        remember(ctx.bot_data["db"], update.effective_chat.id, msg.message_thread_id)
+    if owner and command_used and place is not None:
+        remember_first_use(ctx.bot_data["db"], chat.id, place)
     # Take the first link and ignore any other text pasted with it.
     url = first_link(msg.text)
     if not url:
@@ -798,8 +918,8 @@ async def start(update, ctx):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif not (owner and disk_import.digest(url)) and not await public(url):
         text = "That link is not a public web address."
-    elif BUSY.locked():
-        text = "One download is already running. Try again when it finishes."
+    elif monitor.full(ctx.bot_data,owner):
+        text = "Download queue full. Try again shortly."
     elif not owner and (left := wait_left(ctx.bot_data["db"], update.effective_user.id)):
         text = f"One video every 10 minutes. Try again in {math.ceil(left / 60)} min."
     else:
@@ -807,7 +927,9 @@ async def start(update, ctx):
             ctx.bot_data["quality"]=int(extras.get(ctx.bot_data["db"],ctx.bot_data["support_owner"],"quality","480"))
         ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
         return
-    if not (owner and diskwala(url)):
+    if owner and diskwala(url):
+        panel.error(ctx.bot_data, ctx.bot.id, "DiskWala " + ("DW-BUSY" if monitor.full(ctx.bot_data,owner) else "DW-URL"))
+    else:
         await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
 
 

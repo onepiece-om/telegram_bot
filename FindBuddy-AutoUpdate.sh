@@ -20,10 +20,10 @@ py="$PWD/.venv/bin/python"
 if ! cmp -s requirements.txt "$tmp/requirements.txt"; then
   /usr/bin/python3 -m venv "$tmp/.venv"
   "$tmp/.venv/bin/python" -m pip install -q -r "$tmp/requirements.txt"
-  (cd "$tmp" && .venv/bin/python -m unittest -q test_bot)
+  (cd "$tmp" && .venv/bin/python -m unittest discover -q)
   "$py" -m pip install -q -r "$tmp/requirements.txt"
 fi
-(cd "$tmp" && "$py" -m unittest -q test_bot)
+(cd "$tmp" && "$py" -m unittest discover -q)
 git merge --ff-only "$rev"
 touch /run/findbuddy-update/restart
 SCRIPT
