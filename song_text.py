@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import secrets
+import feedback
 import time
 import unicodedata
 from urllib.parse import parse_qs, urlsplit
@@ -295,7 +296,7 @@ async def start(ctx, chat, topic, link):
         finally:
             ctx.bot_data.pop("song_busy", None)
 
-    ctx.application.create_task(work())
+    feedback.schedule(ctx, work(), "Looking up lyrics…")
 
 
 async def select(update, ctx):

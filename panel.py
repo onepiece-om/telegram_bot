@@ -6,6 +6,7 @@ from datetime import datetime
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from telegram.error import TelegramError
 import monitor
+import feedback
 import chat_safety
 import vacancies as v
 
@@ -293,7 +294,7 @@ async def command(update, ctx):
         import extras
         if parts[1:] in (["on"],["off"]):
             extras.put(db,uid,"progress",parts[1])
-        text="Download progress · "+extras.get(db,uid,"progress","off")+"\nPrivate chat only. Percent per stream when its size is known. Status is removed after delivery."
+        text="Download progress · "+extras.get(db,uid,"progress","off")+"\nShow detailed video progress in your private chat when on. Percent appears when the stream size is known. Slow requests always show a brief status."
         kb=K([[cm.button("On","make:show"),cm.button("Off","make:hide")],[cm.go("queue"),cm.go("dashboard")]])
     elif name == "dashboard":
         kb = cm.dashboard()
@@ -365,7 +366,7 @@ async def command(update, ctx):
                     d.pop("backup_busy", None)
                 await ctx.bot.send_message(chat_id=uid, text=result, reply_markup=kb)
 
-            ctx.application.create_task(run())
+            feedback.schedule(ctx, run(), "Creating backup…")
             return
     else:
         if len(parts) < 2 or len(parts[1]) > 1000:

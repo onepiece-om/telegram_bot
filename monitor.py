@@ -12,7 +12,6 @@ from pathlib import Path
 import time
 from urllib.parse import urlsplit
 import aiohttp
-from telegram.error import TelegramError
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CURRENT = ContextVar("video_work", default=None)
@@ -166,33 +165,23 @@ def full(data, owner):
     return len(items) >= MAX or (not owner and sum(not i.owner for i in items) >= MAX - 2)
 
 
-async def ticker(ctx, chat, topic, w):
-    # Send only for an opted-in owner in a private DM. No live URLs.
-    message = None
-    previous = None
-    try:
-        while True:
-            queue = ctx.bot_data["video_work"]
-            label = w.display()
-            if w in queue and w.stage == "Waiting":
-                label += f" · #{queue.index(w)+1}"
-            if previous != label:
-                if message is None:
-                    message = await ctx.bot.send_message(
-                        chat_id=chat, text=label, **topic
-                    )
-                else:
-                    await message.edit_text(label)
-                previous = label
-            await asyncio.sleep(3)
-    except TelegramError:
-        pass
-    finally:
-        if message:
-            try:
-                await message.delete()
-            except TelegramError:
-                pass
+def video_label(data, w, detailed):
+    if detailed:
+        label = w.display()
+        queue = data["video_work"]
+        if w.stage == "Waiting" and w in queue:
+            label += f" · #{queue.index(w)+1}"
+        return label
+    if w.stage.startswith("Uploading"):
+        return "Sending video" + w.stage[len("Uploading"):] + "…"
+    if w.stage == "Downloading" and w.site == "DiskWala" and not w.size:
+        return "Checking DiskWala…"
+    return {
+        "Waiting": "Video queued…",
+        "Waiting to retry": "Retrying download…",
+        "Downloading": "Downloading video…",
+        "Splitting": "Preparing video parts…",
+    }.get(w.stage, "Preparing video…")
 
 
 def summary(data, detailed=False):

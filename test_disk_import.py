@@ -70,7 +70,8 @@ class DiskTest(unittest.IsolatedAsyncioTestCase):
         await self.app.process_update(update)
         while self.bg:
             await self.bg.pop(0)
-        return self.net.calls[-1]
+        # The final API call may remove a temporary status after the result.
+        return next((c for c in reversed(self.net.calls) if c[0] != "deleteMessage"), (None, {}))
 
     async def prompt(self, topic=None):
         before = len(self.net.calls)

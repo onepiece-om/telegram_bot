@@ -4,6 +4,7 @@ import asyncio, contextvars, os, shutil, tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 import aiohttp, imageio_ffmpeg
+import feedback
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from telegram.error import TelegramError
 from telegram.ext import ApplicationHandlerStop
@@ -318,12 +319,14 @@ async def audio_job(ctx, chat, topic, url):
                 out = Path(folder) / "FindBuddy-audio.mp3"
                 if path == out:
                     out = Path(folder) / "FindBuddy-converted.mp3"
+                feedback.stage("Converting to MP3…")
                 await convert(path, out, dl.LIMIT)
                 if not await disk_import.safe(ctx, chat, topic):
                     return
                 if dl.LOCAL:
                     os.chmod(folder, 0o755)
                     os.chmod(out, 0o644)
+                feedback.stage("Sending audio…")
                 with out.open("rb") as stream:
                     sent = await ctx.bot.send_audio(
                         chat_id=chat,
@@ -380,6 +383,6 @@ async def audio(update, ctx):
     elif dl.BUSY.locked():
         text = "Another download is running. Try again after it finishes."
     else:
-        ctx.application.create_task(audio_job(ctx, m.chat_id, topic, link))
+        feedback.schedule(ctx, audio_job(ctx, m.chat_id, topic, link), "Preparing audio…")
         return
     await ctx.bot.send_message(chat_id=m.chat_id, text=text, **topic)

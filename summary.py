@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import mimetypes
+import feedback
 import os
 import tempfile
 
@@ -109,6 +110,9 @@ async def job(ctx, chat, topic, url,lang="en"):
     async def say(text):
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
+    async def progress(text):
+        feedback.stage(text)
+
     async with download.BUSY:
         try:
             with tempfile.TemporaryDirectory(prefix=download.PREFIX) as folder:
@@ -122,7 +126,7 @@ async def job(ctx, chat, topic, url,lang="en"):
                     path = await download.media(url, folder, True)
                 if path.stat().st_size > download.LIMIT:
                     raise download.TooBig
-                text = await ask(session, path, say,lang)
+                text = await ask(session, path, progress,lang)
             for start_at in range(0, len(text), 2000):
                 await say(text[start_at:start_at + 2000])
         except download.Failed as err:
@@ -165,8 +169,7 @@ async def start(update, ctx):
     elif download.BUSY.locked():
         text = "One download is already running. Try again when it finishes."
     else:
-        text = "Watching the video…"
-    await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)
-    if text == "Watching the video…":
         lang="hi" if msg.text.lower().split()[1:2] in (["hi"],["hindi"]) else "en"
-        ctx.application.create_task(job(ctx, chat.id, topic, url,lang))
+        feedback.schedule(ctx, job(ctx, chat.id, topic, url, lang), "Preparing summary…")
+        return
+    await ctx.bot.send_message(chat_id=chat.id, text=text, **topic)

@@ -7,6 +7,7 @@ after one /dl there. /dl off stops that.
 """
 
 import monitor
+import feedback
 import large_video
 import asyncio
 import ipaddress
@@ -768,10 +769,10 @@ def job(ctx, chat, topic, url, owner=True, *, guided=False):
 async def run_video(ctx,chat,topic,url,owner,guided,w):
     data=ctx.bot_data
     token=monitor.CURRENT.set(w)
-    ticker=None
     try:
-        if owner and chat>0 and data.get("metrics_ready") and extras.get(data["db"],chat,"progress")=="on":
-            ticker=asyncio.create_task(monitor.ticker(ctx,chat,topic,w))
+        detailed = (owner and chat > 0 and data.get("metrics_ready")
+                    and extras.get(data["db"], chat, "progress") == "on")
+        feedback.stage(lambda: monitor.video_label(data, w, detailed))
         async with BUSY:
             for attempt in (1,2):
                 w.stage="Checking"
@@ -787,9 +788,6 @@ async def run_video(ctx,chat,topic,url,owner,guided,w):
         data["video_work"].remove(w)
         monitor.count(data,"ok" if w.delivered else "fail",w.site)
         monitor.stamp(data,"Video · "+w.site,"Sent" if w.delivered else "Failed",w.delivered)
-        if ticker:
-            ticker.cancel()
-            await asyncio.gather(ticker,return_exceptions=True)
 
 
 async def attempt_video(ctx, chat, topic, url, owner, guided, w):
@@ -1011,7 +1009,7 @@ async def start(update, ctx):
     else:
         if owner and "boot" in ctx.bot_data:
             ctx.bot_data["quality"]=int(extras.get(ctx.bot_data["db"],ctx.bot_data["support_owner"],"quality","480"))
-        ctx.application.create_task(job(ctx, chat.id, topic, url, owner))
+        feedback.schedule(ctx, job(ctx, chat.id, topic, url, owner), "Preparing video…")
         return
     if owner and diskwala(url):
         panel.error(ctx.bot_data, ctx.bot.id, "DiskWala " + ("DW-BUSY" if monitor.full(ctx.bot_data,owner) else "DW-URL"))

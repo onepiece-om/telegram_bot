@@ -22,7 +22,7 @@ from telegram import InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as Markup
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
-    Application,
+    Application, TypeHandler,
     CallbackQueryHandler,
     CommandHandler,
     InlineQueryHandler,
@@ -34,6 +34,7 @@ from telegram.ext import (
 import command_menu as cm
 import monitor
 import interface
+import feedback
 import alerts
 import career
 import panel
@@ -894,9 +895,11 @@ def build(token, request=None):
     elif server := os.getenv("BOT_API_URL", "").rstrip("/"):
         options.update(base_url=server+"/bot",base_file_url=server+"/file/bot",local_mode=True)
     bot=interface.MenuBot(token,**options)
-    app=Application.builder().bot(bot).post_init(start).post_shutdown(stop).build()
+    app = (Application.builder().application_class(feedback.ResponsiveApplication)
+           .bot(bot).post_init(start).post_shutdown(stop).build())
     import owner_access
     owner_access.install(app)
+    app.add_handler(TypeHandler(Update, feedback.arm), group=-99)
     app.bot_data["enable_refresh"] = request is None
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE,
         disk_request.guard_bot),group=-7)

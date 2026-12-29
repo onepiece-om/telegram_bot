@@ -2,6 +2,7 @@
 
 import asyncio
 import yt_dlp
+import feedback
 from pathlib import Path
 import shutil
 import subprocess
@@ -108,7 +109,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             ]
 
         self.media.side_effect = REAL_MEDIA
-        with patch.object(dl, "public", return_value=True), patch.object(
+        with patch.object(feedback, "DELAY", 0.01), patch.object(dl, "public", return_value=True), patch.object(
             dl, "command", command
         ), patch.object(dl, "COOKIES", None), patch.object(
             dl, "PROXY", None
@@ -125,15 +126,14 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
                 before = len(self.net.calls)
                 name, p = await self.dispatch(prefix + LINK + "?test=abcd", topic, uid)
                 self.assertEqual(name, "sendVideo", str(p)[:200])
-                self.assertEqual(
-                    [
-                        n
-                        for n, msg in self.net.calls[before:]
-                        if n.startswith("send") and msg.get("chat_id") == p["chat_id"]
-                    ],
-                    ["sendVideo"],
-                    str(self.net.calls[before:])[:480],
-                )
+                events = [(n, msg) for n, msg in self.net.calls[before:]
+                          if msg.get("chat_id") == p["chat_id"] and
+                          (n.startswith("send") or n == "deleteMessage")]
+                self.assertEqual([n for n, _ in events], ["sendMessage", "sendVideo", "deleteMessage"])
+                self.assertTrue(events[0][1]["disable_notification"])
+                self.assertEqual(events[0][1].get("message_thread_id"), topic)
+                self.assertNotIn("Example_123", events[0][1]["text"])
+                self.assertNotEqual(events[-1][1]["message_id"], 31)
                 self.assertEqual((p["width"], p["height"]), (160, 120))
                 self.assertNotIn("caption", p)
                 self.assertEqual(

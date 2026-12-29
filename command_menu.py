@@ -19,6 +19,7 @@ from telegram.error import BadRequest
 import channel
 import disk_import
 import monitor
+import feedback
 import download
 import extras
 import panel
@@ -363,7 +364,13 @@ async def disk_menu(update, ctx):
         return await send(update, ctx, "Use an HTTPS DiskWala /app/ link with a 24-character file ID, without a query string.", K([[button("Try again", "ask:disk")]]))
     if monitor.full(ctx.bot_data,True):
         return await send(update, ctx, "Download queue full. Try again shortly.", K([[go("disk")]]))
-    ctx.application.create_task(download.job(ctx, m.chat_id, topic(m), ctx.args[0], guided=True))
+    feedback.schedule(ctx, download.job(ctx, m.chat_id, topic(m), ctx.args[0], guided=True), "Checking DiskWala…")
+
+
+async def music_menu(update, ctx):
+    if await media_access(update, ctx):
+        await send(update, ctx, "Choose a tool, then send your link.",
+                   nav("audio", "dl", "lyrics"))
 
 
 async def audio_menu(update, ctx):
@@ -610,6 +617,7 @@ def register(app):
         ("dl", download_menu),
         ("disk", disk_menu),
         ("audio", audio_menu),
+        ("music", music_menu),
         ("reels", reels_menu),
     ]:
         app.add_handler(CommandHandler(cmd, fn, filters=messages))

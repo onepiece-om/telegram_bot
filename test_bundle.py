@@ -240,14 +240,13 @@ class Release(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dl.fetch_limit(), 1900 * 1048576)
 
     async def test_progress_cleanup(self):
-        message = NS(delete=AsyncMock(), edit_text=AsyncMock())
-        bot = NS(send_message=AsyncMock(return_value=message))
+        import feedback
+        bot = NS(send_message=AsyncMock(return_value=NS(message_id=45)), delete_message=AsyncMock())
         w = monitor.Work("Test", True, stage="Downloading", size=3, total=4)
-        task = asyncio.create_task(
-            monitor.ticker(NS(bot=bot, bot_data={"video_work": [w]}), 15, {}, w)
-        )
-        await asyncio.sleep(0.01)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        status = feedback.Status(bot, 15, None, 1)
+        status.label = lambda: monitor.video_label({"video_work": [w]}, w, True)
+        status.launch()
+        await asyncio.sleep(0)
+        await status.finish()
         self.assertIn("75%", bot.send_message.await_args.kwargs["text"])
-        message.delete.assert_awaited_once()
+        bot.delete_message.assert_awaited_once_with(chat_id=15, message_id=45)

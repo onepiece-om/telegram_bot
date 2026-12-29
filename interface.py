@@ -3,6 +3,7 @@
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from telegram.ext import ExtBot
 import sqlite3
+import feedback
 
 HI = {
     "Aap kya karna chahte hain?": "आप क्या करना चाहते हैं?",
@@ -233,7 +234,9 @@ class MenuBot(ExtBot):
                         return b
 
                     data["reply_markup"] = K([[button(b) for b in r] for r in kb.inline_keyboard])
-        return await super()._post(endpoint, data, **kwargs)
+        result = await super()._post(endpoint, data, **kwargs)
+        feedback.responded(endpoint, data)
+        return result
 
 
 async def language(update, ctx):
