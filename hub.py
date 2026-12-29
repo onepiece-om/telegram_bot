@@ -14,6 +14,7 @@ def home():
     return HOME, K(
         [
             [btn("🎬 Videos", "videos"), btn("📚 Padhai", "study")],
+            [B("Download", callback_data="pick:go:dl")],
             [btn("💼 Jobs", "jobs"), btn("💬 Random Chat", "chat")],
             [B("Chat preferences", callback_data="pref:match:open"), B("Alerts",callback_data="career:alerts")],
             [btn("Help", "help"), B("Support", callback_data="sup:open")],

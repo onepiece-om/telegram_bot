@@ -81,7 +81,7 @@ Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Ad
 /online name searches the web sources only.
 /random and /popular · Choose Browse or search by title.
 /videos opens categories. /id shows your user ID.
-/dl · Choose Download from link and reply to the prompt. /cancel closes a prompt.
+/dl · Paste a public Instagram, YouTube or Facebook video link in private chat. Use /dl off or /dl on to change automatic downloads.
 /support · Choose whether to share your first name, then describe the problem. Direct /support text hides your name. /paysupport · Star payments.
 
 Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
@@ -411,8 +411,8 @@ async def on_text(update, ctx):
         ALIASES.get(cmd[1:],cmd[1:]) in (*cm.CAT, "jobs","govt","private","videos","jobprofile")):
         await command(update, ctx)
         return
-    # After one /dl, the owner's pasted links are downloaded.
-    if await download.pasted_private(update, ctx):
+    # Never consume text being entered for a profile or support case.
+    if mode not in ('jobprefs', 'support') and await download.pasted_private(update, ctx):
         return
     if mode == "jobprefs":
         if state.get("until", 0) < time.monotonic():

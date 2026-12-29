@@ -1,6 +1,7 @@
 """Instagram reel helpers. No login, third-party resolver, or arbitrary redirects."""
 
 import asyncio
+import json
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -42,6 +43,32 @@ def identity(url):
             return m[1]
 
 
+def published_videos(doc):
+    """Read only public VideoObject file metadata on the share page itself."""
+    tags = doc.find_all("script", type="application/ld+json", limit=17)
+    if len(tags) > 16:
+        return
+    for tag in tags:
+        raw = tag.string
+        if not raw or len(raw) > 65536 or tag.has_attr("src") or tag.has_attr("hidden"):
+            continue
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(payload, dict) and "@graph" in payload:
+            payload = payload["@graph"]
+        for obj in payload if isinstance(payload, list) else [payload]:
+            if not isinstance(obj, dict) or obj.get("@type") != "VideoObject":
+                continue
+            if (str(obj.get("isAccessibleForFree", True)).lower() != "true"
+                    or obj.get("requiresSubscription") or obj.get("offers")
+                    or obj.get("encodingFormat", "video/mp4") != "video/mp4"):
+                continue
+            if isinstance(obj.get("contentUrl"), str):
+                yield obj
+
+
 def preview(html, url):
     # A single explicit public video, bound to this exact Instagram shortcode.
     doc = BeautifulSoup(html, "html.parser")
@@ -67,6 +94,10 @@ def preview(html, url):
             e["href"].strip()
             for e in doc.select('link[rel~="enclosure"][type="video/mp4"][href]')
         }
+    if not links:
+        # Verify the structured video's own identity as well as the document.
+        links = {obj["contentUrl"].strip() for obj in published_videos(doc)
+                 if isinstance(obj.get("url"), str) and identity(obj["url"]) == code}
     if len(links) != 1:
         return None
     target = links.pop()

@@ -36,6 +36,10 @@ HI = {
     "Random chat": "रैंडम चैट",
     "Reel caption": "रील का कैप्शन",
     "Download": "डाउनलोड",
+    "Download video · Auto on\nYouTube, Instagram or Facebook\nPaste one public video link.\nOne request every 10 minutes.":
+        "वीडियो डाउनलोड · ऑटो चालू\nYouTube, Instagram या Facebook\nएक सार्वजनिक वीडियो का लिंक भेजें।\nहर 10 मिनट में एक अनुरोध।",
+    "Download video · Auto off\nYouTube, Instagram or Facebook\nUse /dl LINK for one video.\nOne request every 10 minutes.":
+        "वीडियो डाउनलोड · ऑटो बंद\nYouTube, Instagram या Facebook\nएक वीडियो के लिए /dl LINK भेजें।\nहर 10 मिनट में एक अनुरोध।",
     "Download from link": "लिंक से डाउनलोड",
     "Quality": "गुणवत्ता",
     "Audio": "ऑडियो",

@@ -296,6 +296,9 @@ def media_keys(kind, owner, auto=False):
             )
             keys.append([go("audio"), go("summary")])
             keys.append([go("disk")])
+        else:
+            keys.append([button("Auto off" if auto else "Auto on",
+                                "pubauto:off" if auto else "pubauto:on")])
     elif kind == "audio":
         keys.append([button("Video link → Audio", "ask:audio"), go("dl")])
     elif kind == "reels":
@@ -320,10 +323,10 @@ def media_keys(kind, owner, auto=False):
 
 
 async def download_menu(update, ctx):
-    if ctx.args:
-        return await download.start(update, ctx)
     if not valid(update, ctx):
         return
+    if ctx.args:
+        return await download.start(update, ctx)
     owner = await media_access(update, ctx)
     if not owner and update.effective_chat.type != "private":
         return
@@ -335,7 +338,11 @@ async def download_menu(update, ctx):
     if owner:
         text += " · Auto " + ("on" if auto else "off")
     else:
-        text += " · YouTube, Instagram or Facebook"
+        auto = download.public_auto(ctx.bot_data["db"], m.chat_id)
+        text += " · Auto " + ("on" if auto else "off")
+        text += "\nYouTube, Instagram or Facebook"
+        text += "\nPaste one public video link." if auto else "\nUse /dl LINK for one video."
+        text += "\nOne request every 10 minutes."
     keys=media_keys("dl",owner,auto)
     if owner and m.chat_id>0:
         keys=K([*keys.inline_keyboard[:-1],[go("large"),go("progress")],keys.inline_keyboard[-1]])
@@ -562,6 +569,10 @@ async def choose(update, ctx):
         if key in names:
             await q.answer()
             return await invoke(update, ctx, key)
+    if action == "pubauto" and key in ("on", "off") and dm and not panel.owner(update, ctx):
+        download.remember(ctx.bot_data["db"], m.chat_id, 0 if key == "on" else -1)
+        await q.answer("Auto " + key)
+        return await invoke(update, ctx, "dl")
     if action == "auto" and key in ("on", "off") and await media_access(update, ctx):
         if not dm and not m.is_topic_message:
             return await q.answer("Use a separate topic for automatic downloads.",show_alert=True)

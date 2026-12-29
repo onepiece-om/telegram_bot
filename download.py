@@ -1,7 +1,7 @@
 """Downloader: /dl LINK.
 
 The owner: no waiting, any public link, in the support group topic or private chat.
-Everyone else: private chat only, a few video sites, one video per 10 minutes.
+Everyone else: private chat only, supported social video links by default, one request per 10 minutes.
 In the group topic, and in the owner's private chat, a pasted link is enough
 after one /dl there. /dl off stops that.
 """
@@ -29,6 +29,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 import reels
+import chat_safety
 import extras
 import panel
 import reel_text
@@ -99,11 +100,18 @@ DISK_PAGE = (
 )
 
 
+def published_mp4(base, doc):
+    for obj in ig_public.published_videos(doc):
+        target = same_site(base, obj["contentUrl"])
+        if target and urlsplit(target).path.lower().endswith(".mp4"):
+            yield target
+
+
 def public_video_link(base, doc, *, player_only=False):
     """Only one explicit, visible same-origin download link. Never guess API URLs."""
     if not diskwala(base) or doc.find("base", href=True):
         return None
-    choices = set()
+    choices = set() if player_only else set(published_mp4(base, doc))
     # Some servers publish only a standard Open Graph video or a rel=enclosure.
     # Ignore embeds, JS variables, thumbnails and promotional players.
     metadata = () if player_only else doc.select('meta[property][content], link[rel~="enclosure"][href]')
@@ -324,10 +332,28 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
 
 
 def allowed_site(url):
+    """Allow individual public social videos, never arbitrary or redirector pages."""
     try:
+        if not url or re.search(r"[\s\\\x00-\x1f\x7f]", url):
+            return False
         u = urlsplit(url)
-        return (u.scheme == "https" and "\\" not in url and not u.username
-                and u.port is None and u.hostname in SITES)
+        if u.scheme != "https" or u.netloc.lower() not in SITES:
+            return False
+        host, path = u.hostname, u.path
+        if any(part in (".", "..") for part in path.split("/")):
+            return False
+        if host in ("youtu.be", "fb.watch"):
+            return bool(re.fullmatch(r"/[\w-]+/?", path, re.ASCII))
+        if host.endswith("youtube.com"):
+            return bool(re.fullmatch(r"/(?:shorts|live|embed)/[\w-]+/?", path, re.ASCII)
+                        or (path.rstrip("/") == "/watch" and
+                            re.fullmatch(r"[\w-]+", parse_qs(u.query).get("v", [""])[0], re.ASCII)))
+        if host.endswith("instagram.com"):
+            return bool(re.fullmatch(
+                r"/(?:(?:[\w.]{1,30}/)?(?:reels?|p|tv)|share(?:/reel)?)/[\w-]+/?", path, re.ASCII))
+        return bool(re.fullmatch(
+            r"/(?:reels?|share(?:/[rv])?|(?:[\w.-]+/)?videos(?:/[\w.-]+)?)/[\w-]+/?", path, re.ASCII)
+            or (path.rstrip("/") in ("/watch","/video.php") and parse_qs(u.query).get("v")))
     except ValueError:
         return False
 
@@ -338,6 +364,8 @@ async def resolve(session, url):
     yt-dlp only follows these with its "generic" extractor, which strangers do not get.
     """
     for _ in range(5):
+        if not allowed_site(url):
+            raise Failed("Send a supported video link.")
         u = urlsplit(url)
         if u.hostname != "fb.watch" and not u.path.startswith("/share/"):
             return url
@@ -349,11 +377,13 @@ async def resolve(session, url):
                 return url
             url = urljoin(url, r.headers.get("Location", ""))
         u = urlsplit(url)
+        if u.scheme != "https" or u.netloc.lower() not in SITES:
+            raise Failed("This share link leaves the supported sites.")
         if u.path.startswith(("/login", "/accounts/login")):
             url = urljoin(url, parse_qs(u.query).get("next", [url])[0])
         if not allowed_site(url):
             raise Failed("This share link could not be opened. Send the video's own link.")
-    return url
+    raise Failed("Too many redirects. Send the video link directly.")
 
 
 def is_owner(update, ctx):
@@ -411,7 +441,7 @@ def command(url, folder, owner, cookies=None, info=None):
                  "--playlist-items", "1", "--match-filters", "!is_live"]
     if PROXY:
         args += ["--proxy", PROXY]
-    if cookies:
+    if owner and cookies:
         args += ["--cookies", cookies]
     if info:
         # Instagram supplies its original post caption in the description.
@@ -685,6 +715,13 @@ def is_download_topic(db, chat, topic):
     return topic is not None and row is not None and row[0] == topic
 
 
+def public_auto(db, uid):
+    """Public DMs start enabled. An explicit opt-out persists across restarts."""
+    topics(db)
+    row = db.execute("SELECT topic FROM dl_topic WHERE chat=?", (uid,)).fetchone()
+    return row is None or row[0] == 0
+
+
 def forget(db, chat):
     topics(db)
     # A negative topic is an explicit opt-out, distinct from first use.
@@ -924,12 +961,22 @@ async def start(update, ctx):
     topic = {"message_thread_id": msg.message_thread_id}
     words = msg.text.split()
     command_used = words[0].startswith("/")
-    # Where pasted links work: a group topic, or the owner's private chat (0).
-    place = msg.message_thread_id if not private else 0 if owner else None
+    # Public switches operate only on the sender’s own private chat.
+    place = msg.message_thread_id if not private else 0
+    if not owner:
+        if not private or chat.id != update.effective_user.id:
+            return
+        if "room" not in ctx.bot_data:
+            # A standalone downloader can start before the chat module.
+            chat_safety.create(ctx.bot_data["db"])
     if command_used and words[1:] and words[1].lower() == "off":
         if place is not None:
             forget(ctx.bot_data["db"], chat.id)
         await ctx.bot.send_message(chat_id=chat.id, text="Auto download is off.", **topic)
+        return
+    if command_used and place is not None and len(words) == 2 and words[1].lower() == "on":
+        remember(ctx.bot_data["db"], chat.id, place)
+        await ctx.bot.send_message(chat_id=chat.id, text="Auto download is on.", **topic)
         return
     if owner and command_used and words[1:2] == ["forget"]:
         ref = disk_import.digest(words[2]) if len(words) == 3 else None
@@ -951,8 +998,10 @@ async def start(update, ctx):
         text = "Use: /dl https://..."
         if private and owner:
             text = "Auto download is on. Just paste a link. Send /dl off to stop."
-    elif not owner and not allowed_site(url):
+    elif not owner and (not allowed_site(url) or len(LINK.findall(msg.text)) != 1):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
+    elif not owner and chat_safety.restricted(ctx.bot_data["db"], chat.id):
+        text = "Video downloads are unavailable for this profile."
     elif not (owner and disk_import.digest(url)) and not await public(url):
         text = "That link is not a public web address."
     elif monitor.full(ctx.bot_data,owner):
@@ -984,9 +1033,33 @@ async def pasted(update, ctx):
 
 
 async def pasted_private(update, ctx):
-    """A link without /dl in the owner's private chat. True if it was taken."""
-    if not (is_owner(update, ctx) and first_link(update.effective_message.text)
-            and is_download_topic(ctx.bot_data["db"], update.effective_chat.id, 0)):
+    """Handle a single pasted link without changing any active conversation."""
+    chat, msg = update.effective_chat, update.effective_message
+    if chat.type != "private" or chat.id != update.effective_user.id:
         return False
+    text = (msg.text or "").strip()
+    url = first_link(text)
+    if not url:
+        return False
+    db = ctx.bot_data["db"]
+    if is_owner(update, ctx):
+        if not is_download_topic(db, chat.id, 0):
+            return False
+    else:
+        if not LINK.fullmatch(text):
+            return False
+        # Do not forward a DiskWala URL into search or an external resolver.
+        if diskwala(url):
+            await ctx.bot.send_message(chat_id=chat.id, text="DiskWala is owner-only.")
+            return True
+        if not allowed_site(url):
+            return False
+        if any(getattr(msg, field, None) for field in (
+                "forward_origin", "via_bot", "sender_chat", "business_connection_id",
+                "has_protected_content", "reply_to_message")):
+            return True
+        if not public_auto(db, chat.id):
+            await ctx.bot.send_message(chat_id=chat.id, text="Auto download is off. Use /dl LINK or /dl on.")
+            return True
     await start(update, ctx)
     return True
