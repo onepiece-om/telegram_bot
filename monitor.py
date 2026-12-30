@@ -12,6 +12,7 @@ from pathlib import Path
 import time
 from urllib.parse import urlsplit
 import aiohttp
+import terabox
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CURRENT = ContextVar("video_work", default=None)
@@ -96,6 +97,8 @@ def stamp(data, source, label, ok):
 
 
 def site_for(url):
+    if terabox.matches(url):
+        return 'TeraBox'
     host = (urlsplit(url).hostname or "").lower()
     for name, domain in (
         ("DiskWala", "diskwala.com"),

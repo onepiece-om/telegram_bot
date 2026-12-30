@@ -37,6 +37,7 @@ import reel_text
 import ig_public
 import disk_import
 import disk_request
+import terabox
 
 LOG = logging.getLogger(__name__)
 # A local Bot API server accepts files up to 2000 MB, the public one only 50 MB.
@@ -792,6 +793,7 @@ async def run_video(ctx,chat,topic,url,owner,guided,w):
 
 async def attempt_video(ctx, chat, topic, url, owner, guided, w):
     limit = fetch_limit(owner)
+    tera = terabox.matches(url)
     disk = owner and diskwala(url)
     ig = reel_text.instagram(url)
     async def say(text):
@@ -820,6 +822,8 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
         await ctx.bot.send_message(chat_id=chat, text=text, **topic)
 
     try:
+        if tera and (not owner or not await disk_import.safe(ctx, chat, topic)):
+            return
         share = disk_import.digest(url) if owner else None
         if share:
             if not await disk_import.safe(ctx, chat, topic):
@@ -843,7 +847,14 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             note = {}
             hint = {}
             clean_reel = ig_public.reel(url)
-            if clean_reel:
+            if tera:
+                try:
+                    path = await terabox.fetch(url, folder, limit, TIMEOUT, monitor.progress)
+                except terabox.TooLarge:
+                    raise TooBig from None
+                except terabox.Error as exc:
+                    raise Failed(str(exc)) from None
+            elif clean_reel:
                 url = clean_reel
             elif owner:
                 try:
@@ -903,7 +914,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
                     expire_later(ctx.bot_data["db"],chat,sent.message_id)
                     if i<len(parts):
                         await asyncio.sleep(1.1)
-            elif ig or disk:
+            elif ig or disk or tera:
                 sent = await upload(ctx, chat, topic, path, None, video_only=True)
             else:
                 sent = await upload(ctx, chat, topic, path, None)
@@ -1000,7 +1011,7 @@ async def start(update, ctx):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif not owner and chat_safety.restricted(ctx.bot_data["db"], chat.id):
         text = "Video downloads are unavailable for this profile."
-    elif not (owner and disk_import.digest(url)) and not await public(url):
+    elif not (owner and (disk_import.digest(url) or terabox.matches(url))) and not await public(url):
         text = "That link is not a public web address."
     elif monitor.full(ctx.bot_data,owner):
         text = "Download queue full. Try again shortly."
@@ -1047,6 +1058,9 @@ async def pasted_private(update, ctx):
         if not LINK.fullmatch(text):
             return False
         # Do not forward a DiskWala URL into search or an external resolver.
+        if terabox.matches(url):
+            await ctx.bot.send_message(chat_id=chat.id, text="TeraBox is owner-only.")
+            return True
         if diskwala(url):
             await ctx.bot.send_message(chat_id=chat.id, text="DiskWala is owner-only.")
             return True

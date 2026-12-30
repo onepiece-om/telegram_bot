@@ -338,6 +338,7 @@ async def download_menu(update, ctx):
     text = "Download video"
     if owner:
         text += " · Auto " + ("on" if auto else "off")
+        text += "\nTeraBox · /dl followed by one public MP4 share link."
     else:
         auto = download.public_auto(ctx.bot_data["db"], m.chat_id)
         text += " · Auto " + ("on" if auto else "off")
