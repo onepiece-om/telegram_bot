@@ -67,6 +67,8 @@ class Feed:
         self.wake = asyncio.Event()
         self.worker = self.delivery = self.runner = self.session = None
         self.streams = asyncio.Semaphore(2)
+        # Keep the legacy /dl, /audio and /summary queue free even during a long transfer.
+        self.transfer = asyncio.Lock()
         self.search = ""
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS xp_source(
@@ -511,15 +513,15 @@ class Feed:
                     self.owner, int(cid), int(ref), caption=""
                 )
             else:
-                async with dl.BUSY:
+                async with self.transfer:
                     if dl.FOLDER:
                         Path(dl.FOLDER).mkdir(parents=True, exist_ok=True)
                     with tempfile.TemporaryDirectory(
                         dir=dl.FOLDER, prefix=dl.PREFIX
                     ) as folder:
-                        limit = min(
-                            dl.LIMIT, shutil.disk_usage(folder).free - 512 * 1048576
-                        )
+                        # Leave room for a normal download plus processing and OS headroom.
+                        reserve = 2 * dl.LIMIT + 512 * 1048576
+                        limit = min(dl.LIMIT, shutil.disk_usage(folder).free - reserve)
                         if limit <= 0:
                             raise tb.Error("Low disk space. Download paused.")
                         async with self.stream(vid) as (r, size):
@@ -557,22 +559,29 @@ def ingest(update, ctx):
 
 
 async def start(app):
-    if not app.bot_data.get("support_owner"):
+    if (
+        not app.bot_data.get("support_owner")
+        or os.getenv("FINDBUDDY_EXPLORE", "1") == "0"
+    ):
         return
     try:
         feed = app.bot_data["explore"] = Feed(app)
+        if not app.bot_data.get("enable_refresh"):
+            return
+        feed.session = aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False
+        )
+        feed.worker = asyncio.create_task(feed.loop())
     except Exception as exc:
         LOG.warning("Explore startup failed (%s)", type(exc).__name__)
+        await stop(app)
         return
-    if not app.bot_data.get("enable_refresh"):
-        return
-    feed.session = aiohttp.ClientSession(
-        cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False
-    )
-    feed.worker = asyncio.create_task(feed.loop())
     try:
         import explore_web
 
+        if int(os.environ.get("PORT") or "0") == 8791:
+            LOG.warning("Explore chat mode only (port reserved for health)")
+            return
         feed.runner = await explore_web.serve(feed)
     except Exception as exc:
         LOG.warning("Explore chat mode only (%s)", type(exc).__name__)
@@ -583,13 +592,20 @@ async def stop(app):
     if not feed:
         return
     if feed.runner:
-        await feed.runner.cleanup()
-    for task in (feed.worker, feed.delivery):
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        try:
+            await feed.runner.cleanup()
+        except Exception as exc:
+            LOG.warning("Explore web cleanup failed (%s)", type(exc).__name__)
+    tasks = [task for task in (feed.worker, feed.delivery) if task]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
     if feed.session:
-        await feed.session.close()
+        try:
+            await feed.session.close()
+        except Exception as exc:
+            LOG.warning("Explore session cleanup failed (%s)", type(exc).__name__)
 
 
 def app_url():

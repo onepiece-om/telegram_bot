@@ -2,7 +2,7 @@
 
 ## Deploy from Codespaces
 
-Use the repository root on main after the TeraBox update. Upload FindBuddy-Explore.zip and run `python3 FindBuddy-Explore.zip --push`. For an isolated test without committing use `--test`. The installer checks source hashes and the offline suite before changing files. It does not copy your database, .env or .env.terabox. Check the resulting short commit against /health after the Oracle updater runs. If needed run `sudo systemctl start findbuddy-update.service` on Oracle.
+Use the repository root on main after the TeraBox update or the first Explore update. Apply just this one ZIP. Upload FindBuddy-Explore-Checked.zip and run `python3 FindBuddy-Explore-Checked.zip --push`. For an isolated test without committing use `--test`. The installer checks source hashes and the offline suite before changing files. It does not copy your database, .env or .env.terabox. Check the resulting short commit against /health after the Oracle updater runs. If needed run `sudo systemctl start findbuddy-update.service` on Oracle.
 
 ## Use the owner's private Telegram chat
 
@@ -14,7 +14,7 @@ Use the repository root on main after the TeraBox update. Upload FindBuddy-Explo
 - `/explore sources` lists source IDs, counts and status. `/explore sync` requests a background refresh, and `/explore remove 2` removes source 2 from Explore only. The normal interval is about 30 minutes for folders and NASA. New channel links queue on arrival and are rechecked daily. There is a 3-second pause between lookups. Refresh the menu after syncing.
 - `/explore search earth` filters titles. Use Next, Prev, Shuffle, Like, Save, History, Most played, Channels or TeraBox. Most played counts your own plays and successful deliveries. Save bookmarks the entry while its source is available. It does not preserve a video file.
 - The feed shows up to 500 matching items. Periodic pruning keeps up to 3,000 video rows and 300 recent channel shares. Source URLs and metadata live in the server database and backups. Anyone with access to that database could see them. Add only authorized sources. Never send credentials through chat. If an old session or API key was exposed, revoke it and update the Worker and private server setup per TERABOX.md.
-- TeraBox and NASA delivery uses one temporary file and the existing Telegram upload limit. A 512 MiB reserve is deducted from free space before starting. The temporary directory is removed after delivery or failure. The bot schedules deletion of its DM video after 10 minutes. Save or forward it in Telegram if needed.
+- TeraBox and NASA delivery uses one temporary file and the existing Telegram upload limit. Explore allows one transfer at a time on a separate queue. Before starting, it reserves twice the regular upload limit plus 512 MiB of free disk space for other work. The temporary directory is removed after delivery or failure. The bot schedules deletion of its DM video after 10 minutes. Save or forward it in Telegram if needed.
 
 ## Optional swipe view
 
@@ -36,3 +36,7 @@ The Mini App validates Telegram launch signatures, owner ID and timestamp. Reope
 ## Verify after deployment
 
 Check a small authorized MP4 from a connected channel and a public TeraBox share. Confirm no other user can open the catalogue. Check Sources for failed lookups. A passing offline test or a healthy Worker alone does not verify live delivery. To undo the code update use git revert on the Explore commit. Existing metadata is left in SQLite.
+
+## Compatibility
+
+Normal commands keep their existing download queue. Channel posts go to the existing jobs and video handlers first. An occupied web port leaves Explore in chat mode. To turn Explore off, set FINDBUDDY_EXPLORE=0 in the service environment and restart the bot. Remove that setting and restart to re-enable. This switch leaves metadata intact. Service restarts can interrupt active transfers, so deploy while the download queue is empty.

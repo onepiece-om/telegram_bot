@@ -347,7 +347,10 @@ async def download_menu(update, ctx):
         text += "\nOne request every 10 minutes."
     keys=media_keys("dl",owner,auto)
     if owner and m.chat_id>0:
-        keys=K([*keys.inline_keyboard[:-1],[go("large"),go("progress")],[B("Explore",callback_data="xp:all")],keys.inline_keyboard[-1]])
+        extra = [[go("large"), go("progress")]]
+        if ctx.bot_data.get("explore"):
+            extra.append([B("Explore", callback_data="xp:all")])
+        keys = K([*keys.inline_keyboard[:-1], *extra, keys.inline_keyboard[-1]])
     return await send(update,ctx,text,keys)
 
 

@@ -799,7 +799,6 @@ async def start(app):
     if app.bot_data.get("enable_refresh"):
         app.bot_data["alert_task"] = asyncio.create_task(alerts.worker(app))
     app.bot_data["session"] = aiohttp.ClientSession()
-    await explore_feed.start(app)
     if app.bot_data.get("enable_refresh"):
         app.bot_data["monitor_task"]=asyncio.create_task(monitor.periodic(app.bot_data))
         app.bot_data["dl_task"] = asyncio.create_task(download.worker(app))
@@ -829,6 +828,8 @@ async def start(app):
         server = HTTPServer(("0.0.0.0", int(os.environ["PORT"])), Health)
         app.bot_data["server"] = server
         threading.Thread(target=server.serve_forever, daemon=True).start()
+    # Reserve the existing health endpoint and start the original workers first.
+    await explore_feed.start(app)
 
 
 async def stop(app):
@@ -882,9 +883,9 @@ async def on_error(update, ctx):
 
 
 async def receive_post(update, ctx):
-    explore_feed.ingest(update, ctx)
     if not await job_updates.ingest(update, ctx):
         await channel.on_post(update, ctx)
+        explore_feed.ingest(update, ctx)
 
 
 async def receive_forward(update, ctx):

@@ -332,3 +332,172 @@ class Explore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second.items("channel")[0]["title"], "Old clip")
         second.prune()
         self.assertEqual(len(second.items("channel")), 1)
+
+    async def hold_transfer(self):
+        from contextlib import asynccontextmanager
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        vid = await self.fill()
+
+        @asynccontextmanager
+        async def paused(*args):
+            started.set()
+            await release.wait()
+            yield media.Page(self.clip, "video/mp4"), len(self.clip)
+
+        self.enterContext(patch.object(self.feed, "stream", paused))
+        self.feed.send(vid)
+        await asyncio.wait_for(started.wait(), 2)
+        return release
+
+    async def test_audio_summary_while_explore_is_slow(self):
+        import summary, extras
+
+        release = await self.hold_transfer()
+        link = " https://example.org/clip.mp4"
+        with patch.object(xp.dl, "public", return_value=True), patch.object(
+            summary, "KEY", "offline"
+        ), patch.object(summary, "job") as job, patch.object(
+            extras, "audio_job"
+        ) as audio:
+            await self.dispatch("/audio" + link)
+            await self.dispatch("/summary" + link)
+            audio.assert_awaited_once()
+            job.assert_awaited_once()
+        release.set()
+        await self.feed.delivery
+        self.assertFalse(xp.dl.BUSY.locked())
+
+    async def test_public_video_and_quality_during_explore(self):
+        import extras
+        import test_public_downloads as public
+
+        release = await self.hold_transfer()
+
+        async def file(url, folder, *args, **kwargs):
+            path = Path(folder) / "demo.mp4"
+            path.write_bytes(self.clip)
+            return path
+
+        self.media.side_effect = file
+        with patch.object(xp.dl, "public", return_value=True):
+            name, msg = await asyncio.wait_for(
+                self.dispatch("/dl " + public.IG, uid=18), 6
+            )
+            self.assertEqual((name, msg["chat_id"]), ("sendVideo", 18))
+        await self.dispatch("/quality 720", topic=7)
+        self.assertEqual(extras.get(self.db, 15, "quality"), "720")
+        self.assertFalse(self.feed.delivery.done())
+        self.assertEqual(self.app.bot_data["video_work"], [])
+        release.set()
+        await self.feed.delivery
+        self.assertEqual(
+            [p["chat_id"] for n, p in self.net.calls if n == "sendVideo"], [18, 15]
+        )
+
+    async def test_channel_index_survives_explore_error(self):
+        channel.CHANNELS.add(f.CID)
+        with patch.object(self.feed, "ingest", side_effect=RuntimeError):
+            await self.post()
+            row = self.db.execute(
+                "SELECT title FROM videos WHERE channel=? AND post=?",
+                (f.CID, f.POST["message_id"]),
+            ).fetchone()
+            self.assertEqual(row[0], f.POST["caption"])
+            await self.post(True, caption="#noindex")
+            self.assertFalse(self.db.execute("SELECT 1 FROM videos").fetchone())
+
+    async def test_job_posts_stay_in_job_handler(self):
+        import test_updates as jobs
+
+        self.feed.add("channel", str(f.CID), "Jobs")
+        with patch.object(jobs.v, "today", return_value=jobs.TODAY):
+            await self.post(chat=jobs.CHANNEL, date=jobs.NOW, caption=jobs.SAMPLE)
+            await self.post(
+                True,
+                chat=jobs.CHANNEL,
+                date=jobs.NOW,
+                caption=jobs.SAMPLE.replace("397", "398"),
+                edit_date=jobs.NOW + 60,
+            )
+            notices = jobs.ju.stored(self.db, "job")
+            self.assertEqual(len(notices), 1)
+            self.assertIn("398", str(notices[0].fields))
+        self.assertFalse(self.feed.items("channel"))
+
+    async def test_existing_data_unchanged_by_sync_and_prune(self):
+        import extras, job_profile
+
+        extras.put(self.db, 15, "quality", "720")
+        job_profile.save(self.db, 22, 15, ("work", "sales", "MBA"))
+        xp.dl.forget(self.db, 33)
+        xp.dl.remember(self.db, fixture.GROUP["id"], 7)
+        xp.dl.expire_later(self.db, 15, 88)
+
+        def snapshot():
+            tables = self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'xp_*' AND name NOT LIKE 'sqlite_%'"
+            )
+            return {
+                n: self.db.execute('SELECT * FROM "' + n + '"').fetchall()
+                for n, in tables
+            }
+
+        before = snapshot()
+        vid = await self.fill()
+        self.feed.mark(vid, "play")
+        self.feed.mark(vid, "saved")
+        self.feed.prune()
+        xp.Feed(self.app)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.db.execute("pragma integrity_check").fetchone()[0], "ok")
+
+    async def test_port_conflict_does_not_break_health(self):
+        await xp.stop(self.app)
+        self.app.bot_data["enable_refresh"] = True
+        with patch.dict(os.environ, PORT="8791"), patch.object(
+            web, "serve"
+        ) as serve, patch.object(xp.Feed, "loop", new_callable=AsyncMock):
+            await xp.start(self.app)
+            serve.assert_not_awaited()
+            self.assertIn(
+                "FindBuddy online", (await self.dispatch("/health"))[1]["text"]
+            )
+            self.assertIn("Explore", (await self.dispatch("/explore"))[1]["text"])
+
+    async def test_failed_session_leaves_old_menu(self):
+        await xp.stop(self.app)
+        self.app.bot_data["enable_refresh"] = True
+        with patch.object(xp.aiohttp, "ClientSession", side_effect=OSError):
+            await xp.start(self.app)
+        self.assertNotIn("explore", self.app.bot_data)
+        msg = (await self.dispatch("/dl"))[1]
+        self.assertIn("pick:go:quality", str(msg))
+        self.assertNotIn("xp:", str(msg))
+        self.assertIn("FindBuddy online", (await self.dispatch("/health"))[1]["text"])
+
+    async def test_disable_explore_and_shutdown_errors(self):
+        self.feed.runner = AsyncMock()
+        self.feed.runner.cleanup.side_effect = OSError()
+        await xp.stop(self.app)
+        self.mock.close.assert_awaited_once()
+        with patch.dict(os.environ, FINDBUDDY_EXPLORE="0"):
+            await xp.start(self.app)
+        self.assertNotIn("explore", self.app.bot_data)
+        self.assertNotIn("xp:", str(await self.dispatch("/dl")))
+        self.assertIn("hub:jobs", str(await self.dispatch("/start", uid=19)))
+
+    async def test_disk_reserve_and_cleanup(self):
+        from types import SimpleNamespace
+
+        vid = await self.fill()
+        with patch.object(
+            xp.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(free=2 * xp.dl.LIMIT + 512 * 1048576),
+        ):
+            await self.feed.deliver(vid)
+        self.mock.get.assert_not_called()
+        self.assertIn("Low disk space", str(self.net.calls))
+        self.assertEqual(list(Path(self.tmp).iterdir()), [])
