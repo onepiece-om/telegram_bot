@@ -1007,6 +1007,8 @@ async def start(update, ctx):
         text = "Use: /dl https://..."
         if private and owner:
             text = "Auto download is on. Just paste a link. Send /dl off to stop."
+    elif re.match(r"^https?://(?:(?:www|m)\.)?youtube\.com/post/", url, re.I):
+        text = "This is a YouTube community post. Open the video and send its Watch or Shorts link."
     elif not owner and (not allowed_site(url) or len(LINK.findall(msg.text)) != 1):
         text = "Send a YouTube, Instagram or Facebook video link (https)."
     elif not owner and chat_safety.restricted(ctx.bot_data["db"], chat.id):

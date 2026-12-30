@@ -2,7 +2,17 @@
 
 ## Deploy from Codespaces
 
-Use the repository root on main after the TeraBox update or the first Explore update. Apply just this one ZIP. Upload FindBuddy-Explore-Checked.zip and run `python3 FindBuddy-Explore-Checked.zip --push`. For an isolated test without committing use `--test`. The installer checks source hashes and the offline suite before changing files. It does not copy your database, .env or .env.terabox. Check the resulting short commit against /health after the Oracle updater runs. If needed run `sudo systemctl start findbuddy-update.service` on Oracle.
+Use the repository root on main after Explore Checked (f9cc472). Apply just this one ZIP. Upload FindBuddy-TeraFix.zip and run `python3 FindBuddy-TeraFix.zip --push`. For an isolated test without committing use `--test`. The installer checks source hashes and the offline suite before changing files. It does not copy your database, .env or .env.terabox. Check the resulting short commit against /health after the Oracle updater runs. If needed run `sudo systemctl start findbuddy-update.service` on Oracle.
+
+## TeraBox quick start
+
+Open a fresh `/explore` in your private chat and tap **TeraBox**. The active tab has a check mark. One-time setup options are also available through `/explore tera`.
+
+- **Add folder** remembers a public share. Reply to the prompt with the link. The checking message updates with the result. Use **Send video here** to receive a listed MP4.
+- **Add channel** follows new posts on a channel you manage. No need to submit each share individually.
+- **Get video** sends one public MP4 through the normal download queue without adding a source.
+- **Check Worker** checks the configured key and whether a session is configured. It cannot verify that a specific file is available. Never enter a key or cookie into Telegram.
+- **Refresh** on TeraBox rechecks the latest share. **Sources → Sync now** schedules all sources. A missing short share gets one attempt in its alternate public URL format on an explicit resolver 404 not_found. The alternate result must match the original share ID. Private and deleted videos remain unavailable.
 
 ## Use the owner's private Telegram chat
 
@@ -35,7 +45,7 @@ The Mini App validates Telegram launch signatures, owner ID and timestamp. Reope
 
 ## Verify after deployment
 
-Check a small authorized MP4 from a connected channel and a public TeraBox share. Confirm no other user can open the catalogue. Check Sources for failed lookups. A passing offline test or a healthy Worker alone does not verify live delivery. To undo the code update use git revert on the Explore commit. Existing metadata is left in SQLite.
+Check a small authorized MP4 from a connected channel and a public TeraBox share. Confirm no other user can open the catalogue. Check Sources for failed lookups. A passing offline test or a healthy Worker alone does not verify live delivery. To undo the code update use git revert on the TeraFix commit. Existing metadata is left in SQLite.
 
 ## Compatibility
 

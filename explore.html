@@ -68,7 +68,7 @@ async function load(){
  const g=++generation;items=[];reset();
  for(let b of $('nav').children)b.classList.toggle('on',b.dataset.key===mode);
  try{const d=await api('feed');if(g!==generation)return;items=d.items;
- if(!items.length){msg.textContent=query?'No matches. Try another title.':'Nothing here yet. Check Sources in /explore or tap refresh.';return}
+ if(!items.length){msg.textContent=query?'No matches. Try another title.':(d.empty || 'Check Sources in /explore or tap refresh.');return}
  show(0)}catch(e){if(g===generation)msg.textContent=e.message}
 }
 async function show(i){

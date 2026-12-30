@@ -26,6 +26,10 @@ class Error(Exception):
     """Only safe, locally defined messages go to Telegram."""
 
 
+class NotFound(Error):
+    pass
+
+
 class TooLarge(Error):
     pass
 
@@ -100,6 +104,8 @@ async def check(response):
     if 300 <= response.status < 400:
         raise Error("TeraBox · Unexpected redirect blocked.")
     tag = code(await payload(response)) if response.content_type == "application/json" else ""
+    if tag == "not_found" and response.status == 404:
+        raise NotFound("TeraBox · Worker couldn't find this share or file. Check the original or try a fresh public link.")
     message = {
         "unauthorized": "Check the Worker API key.",
         "password_required": "Password-protected share.",
@@ -165,6 +171,22 @@ async def save_stream(response, folder, size, limit, progress):
     return path
 
 
+async def resolve_public(link, request):
+    """Retry one equivalent public share form on explicit resolver not_found only."""
+    try:
+        return link, await request(link)
+    except NotFound:
+        match = re.fullmatch(r"/s/(1([A-Za-z0-9_-]{1,255}))", urlsplit(link).path)
+        if not match:
+            raise
+        alternate = clean("https://www.terabox.com/sharing/link?surl=" + match[2])
+        data = await request(alternate)
+        share = data.get("share")
+        if not isinstance(share, dict) or share.get("id") != match[1]:
+            raise
+        return alternate, data
+
+
 async def fetch(url, folder, limit, timeout, progress):
     link = clean(url)
     origin, key = credentials()
@@ -173,15 +195,19 @@ async def fetch(url, folder, limit, timeout, progress):
                 allow_redirects=False)
     async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False,
             timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=15, sock_read=90)) as session:
-        async with session.post(origin + "/api/resolve", json={"link": link}, **opts) as r:
-            await check(r)
-            ident, size = choose(await payload(r), limit)
+        async def request(value):
+            async with session.post(origin + "/api/resolve", json={"link": value}, **opts) as r:
+                await check(r)
+                return await payload(r)
+
+        link, data = await resolve_public(link, request)
+        ident, size = choose(data, limit)
         params = {"link": link, "fs_id": ident, "download": "1"}
         async with session.get(origin + "/stream", params=params, **opts) as r:
             return await save_stream(r, folder, size, limit, progress)
 
 
-async def setup(origin, key):
+async def probe(origin, key):
     validate(origin, key)
     async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
                                      timeout=aiohttp.ClientTimeout(total=20)) as s:
@@ -202,6 +228,10 @@ async def setup(origin, key):
                     raise Error("Worker did not reject anonymous access as expected.")
                 if auth and (r.status != 400 or result not in ("missing_parameter","invalid_parameter")):
                     raise Error("Could not verify API_KEY. Check the Worker and key.")
+
+
+async def setup(origin, key):
+    await probe(origin, key)
     with tempfile.NamedTemporaryFile(mode="w", dir=CONFIG.parent, prefix=".env.tera-", delete=False) as f:
         temp = Path(f.name)
         try:

@@ -104,7 +104,11 @@ LABELS = dict(
     remove="Remove post",
     caption="Reel caption",
 )
+EXPLORE_INPUTS = {"xp_folder": ("explore", "folder "), "xp_channel": ("explore", "channel "), "xp_video": ("dl", "")}
 ASK = dict(
+    xp_folder="Reply with one public TeraBox folder or video link. Explore will remember this source and check it for new MP4s.",
+    xp_channel="Add FindBuddy as admin to your channel. Reply with @channelname or its -100 ID to follow new posts.",
+    xp_video="Reply with one public TeraBox MP4 share for a one-time download. Use Add folder for multiple videos.",
     dl="Send a supported video link.",
     disk="Send a DiskWala /app/ link you have permission to download.",
     audio="Send a video link you have permission to convert.",
@@ -397,6 +401,8 @@ async def reels_menu(update, ctx):
 
 async def allowed_input(update, ctx, key):
     dm = update.effective_chat.type == "private"
+    if key in EXPLORE_INPUTS:
+        return dm and panel.owner(update, ctx) and bool(ctx.bot_data.get("explore"))
     if key in CAT:
         return dm or key != "channel"
     if key == "dl" and dm:
@@ -501,6 +507,18 @@ async def consume(update, ctx):
         await send(
             update, ctx, "Send a single link or the requested text. Try again.", nav()
         )
+    elif key in EXPLORE_INPUTS:
+        import terabox
+        command, prefix = EXPLORE_INPUTS[key]
+        if key != "xp_channel":
+            try:
+                if len(value.split()) != 1:
+                    raise ValueError
+                value = terabox.clean(value)
+            except (ValueError, terabox.Error):
+                await send(update, ctx, "Use one public HTTPS TeraBox share without a password. Try /explore tera again.", nav())
+                raise ApplicationHandlerStop
+        await invoke(update, ctx, command, prefix + value)
     elif key in CAT:
         await invoke(update, ctx, key, value[:150])
     elif key == "hindi":

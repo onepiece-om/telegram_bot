@@ -9,7 +9,7 @@ import time
 from urllib.parse import parse_qsl
 
 from aiohttp import web
-from explore_feed import FILTERS, tb
+from explore_feed import FILTERS, tb, empty_text
 
 HEADERS = {
     "Cache-Control": "private, no-store",
@@ -72,6 +72,8 @@ def build(feed):
                 if mode not in FILTERS:
                     raise ValueError
                 reply = {"items": feed.items(mode, str(body.get("query", "")))}
+                if not reply["items"]:
+                    reply["empty"] = empty_text(feed, mode)
             elif action in ("liked", "saved", "play"):
                 feed.mark(vid, action)
                 reply = {"ok": True}

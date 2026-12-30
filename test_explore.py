@@ -501,3 +501,196 @@ class Explore(unittest.IsolatedAsyncioTestCase):
         self.mock.get.assert_not_called()
         self.assertIn("Low disk space", str(self.net.calls))
         self.assertEqual(list(Path(self.tmp).iterdir()), [])
+
+    async def test_empty_tabs_are_distinct(self):
+        views = [xp.screen(self.feed, k) for k in xp.FILTERS]
+        self.assertEqual(len(set(t for t, _ in views)), len(views))
+        self.assertEqual(len(set(str(k.to_dict()) for _, k in views)), len(views))
+        for _ in range(2):
+            events = await self.tap("xp:tera")
+            self.assertTrue(
+                any(
+                    n == "answerCallbackQuery" and d["text"] == "TeraBox"
+                    for n, d in events
+                )
+            )
+            name, data = events[-1]
+            self.assertEqual(name, "editMessageText")
+            self.assertIn("No TeraBox shares", data["text"])
+            self.assertIn("✓ TeraBox", str(data))
+            self.assertIn("pick:ask:xp_folder", str(data))
+        self.assertIn("Add folder", str(await self.tap("xp:refresh:tera")))
+        self.mock.request.assert_not_called()
+
+    async def test_add_folder_prompt_to_send(self):
+        parent = await menu.Menus.ask(self, "xp_folder")
+        self.assertIn("remember", parent["text"])
+        name, data = await self.dispatch(tera.LINK, reply_to_message=parent)
+        self.assertEqual(name, "editMessageText")
+        self.assertIn("sample.mp4", data["text"])
+        self.assertIn("xp:send:tera:", str(data))
+        self.assertNotIn(tera.LINK, str(data))
+        self.assertEqual(self.mock.request.call_count, 1)
+        vid = self.feed.items("tera")[0]["id"]
+        await self.tap("xp:send:tera:" + vid)
+        await self.feed.delivery
+        self.assertTrue(any(n == "sendVideo" for n, d in self.net.calls))
+        await self.dispatch(tera.LINK, reply_to_message=parent)
+        self.assertEqual(self.mock.request.call_count, 1)
+
+    async def test_tera_refresh_preserves_mode_and_bookmark(self):
+        vid = await self.fill()
+        self.feed.mark(vid, "saved")
+        calls = await self.tap("xp:refresh:tera")
+        self.assertIn("Checking TeraBox", str(calls))
+        self.assertIn("✓ TeraBox", str(calls))
+        self.assertIn("sample.mp4", str(calls))
+        self.assertEqual(self.mock.request.call_count, 2)
+        self.assertEqual(self.feed.items("saved")[0]["id"], vid)
+        self.assertFalse(self.feed.refreshing)
+
+    async def test_authorized_channel_prompt(self):
+        parent = await menu.Menus.ask(self, "xp_channel")
+        await self.dispatch("@test_channel", reply_to_message=parent)
+        await self.post(caption="channel " + tera.LINK)
+        row = self.feed.sql(
+            "SELECT id,kind,ref,parent FROM xp_source WHERE scope=? AND kind='link'"
+        ).fetchone()
+        await self.feed.sync_one(*row)
+        self.assertIn("sample.mp4", str(await self.tap("xp:tera")))
+
+    async def test_unauthorized_actions(self):
+        with patch.object(xp.tb, "probe", new_callable=AsyncMock) as probe:
+            for action in (
+                "xp:check",
+                "xp:refresh:tera",
+                "pick:ask:xp_channel",
+                "pick:ask:xp_folder",
+                "pick:ask:xp_video",
+            ):
+                for uid, topic in ((16, None), (15, 7)):
+                    events = await self.tap(action, uid, topic)
+                    self.assertFalse(any(n == "sendMessage" for n, d in events), action)
+            probe.assert_not_awaited()
+            self.mock.request.assert_not_called()
+
+    async def test_get_video_prompt_is_one_time(self):
+        parent = await menu.Menus.ask(self, "xp_video")
+        with patch.object(xp.tb.aiohttp, "ClientSession") as client:
+            session = client.return_value.__aenter__.return_value = MagicMock()
+            session.post.return_value = tera.resolution(len(self.clip))
+            session.get.return_value = media.Page(self.clip, "video/mp4")
+            method, _ = await self.dispatch(tera.LINK, reply_to_message=parent)
+            self.assertEqual(method, "sendVideo")
+        self.assertNotIn("1TestLink", "".join(self.db.iterdump()))
+
+    async def test_reject_unsafe_source_prompt(self):
+        for bad in (
+            tera.LINK + "?pwd=123",
+            "https://example.com/s/123",
+            tera.LINK + " more",
+        ):
+            parent = await menu.Menus.ask(self, "xp_folder")
+            _, data = await self.dispatch(bad, reply_to_message=parent)
+            self.assertIn("without a password", data["text"])
+        self.mock.request.assert_not_called()
+
+    async def test_probe_redaction(self):
+        with patch.object(xp.tb, "probe", new_callable=AsyncMock) as probe:
+            self.assertIn("key accepted", str(await self.tap("xp:check")))
+            probe.assert_awaited_once_with(tera.ORIGIN, tera.SECRET)
+            probe.side_effect = OSError(tera.SECRET)
+            calls = await self.tap("xp:check")
+            self.assertIn("check failed", str(calls))
+            self.assertNotIn(tera.SECRET, str(calls))
+            self.assertFalse(self.feed.checking)
+
+    async def test_fallback_stable_identity(self):
+        vid = await self.fill()
+        self.mock.request.side_effect = [
+            tera.failure("not_found", 404),
+            tera.obj(
+                {
+                    "status": "success",
+                    "share": {"id": "1TestLink"},
+                    "files": [{"fs_id": "987", "file_name": "example.mp4"}],
+                }
+            ),
+        ]
+        await self.feed.sync_one(*self.folder())
+        self.assertEqual(self.feed.items("tera")[0]["id"], vid)
+        self.assertEqual(
+            self.feed.find(vid)[1], "https://www.terabox.com/sharing/link?surl=TestLink"
+        )
+        self.assertIn("example.mp4", str(await self.tap("xp:tera")))
+
+    async def test_wrong_identity_and_protected(self):
+        self.mock.request.side_effect = [
+            tera.failure("not_found", 404),
+            tera.obj(
+                {
+                    "status": "success",
+                    "share": {"id": "1Other"},
+                    "files": [{"fs_id": "987", "file_name": "other.mp4"}],
+                }
+            ),
+            tera.failure("verification_required", 503),
+        ]
+        _, msg = await self.dispatch("/explore folder " + tera.LINK)
+        self.assertIn("fresh public link", msg["text"])
+        self.assertNotIn("secret-message", str(msg))
+        self.assertIn("verification", str(await self.tap("xp:refresh:tera")))
+        self.assertEqual(self.mock.request.call_count, 3)
+        self.assertFalse(self.feed.items("tera"))
+
+    async def test_miniapp_empty_tera(self):
+        async with TestClient(TestServer(web.build(self.feed))) as client:
+            response = await client.post(
+                "/api",
+                headers={"X-Telegram-Init-Data": self.auth()},
+                json={"action": "feed", "mode": "tera"},
+            )
+            data = await response.json()
+            self.assertEqual(data["items"], [])
+            self.assertIn("Add folder", data["empty"])
+
+    async def test_community_post_help(self):
+        _, result = await self.dispatch(
+            "/dl https://www.youtube.com/post/Ugexample?si=test"
+        )
+        self.assertIn("community post", result["text"])
+        self.media.assert_not_called()
+
+    async def test_retry_only_resolver_not_stream(self):
+        with patch.object(xp.tb.aiohttp, "ClientSession") as client:
+            session = client.return_value.__aenter__.return_value = MagicMock()
+            session.post.side_effect = [
+                tera.failure("not_found", 404),
+                tera.obj(
+                    {
+                        "status": "success",
+                        "share": {"id": "1TestLink"},
+                        "files": [
+                            {
+                                "fs_id": "987",
+                                "file_name": "good.mp4",
+                                "size_bytes": len(self.clip),
+                            }
+                        ],
+                    }
+                ),
+            ]
+            session.get.return_value = media.Page(self.clip, "video/mp4")
+            method, _ = await self.dispatch("/dl " + tera.LINK)
+            self.assertEqual(method, "sendVideo")
+            self.assertEqual(
+                session.get.call_args.kwargs["params"]["link"],
+                "https://www.terabox.com/sharing/link?surl=TestLink",
+            )
+            session.post.side_effect = None
+            session.post.return_value = tera.resolution(len(self.clip))
+            session.get.return_value = tera.failure("not_found", 404)
+            method, res = await self.dispatch("/dl " + tera.LINK)
+            self.assertEqual(session.post.call_count, 3)
+            self.assertEqual(session.get.call_count, 2)
+            self.assertIn("fresh public link", res["text"])

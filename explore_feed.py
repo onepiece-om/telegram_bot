@@ -70,6 +70,9 @@ class Feed:
         # Keep the legacy /dl, /audio and /summary queue free even during a long transfer.
         self.transfer = asyncio.Lock()
         self.search = ""
+        self.sync_lock = asyncio.Lock()
+        self.checking = False
+        self.refreshing = False
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS xp_source(
           id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, kind TEXT, ref TEXT, label TEXT,
@@ -339,11 +342,15 @@ class Feed:
                     clips.append(("nasa", name, code, "", 0))
             return clips
         origin, key = tb.credentials()
-        data = await self.request(
-            origin + "/api/resolve",
-            headers={"Authorization": "Bearer " + key},
-            json={"link": tb.clean(ref)},
-        )
+
+        async def request(link):
+            return await self.request(
+                origin + "/api/resolve",
+                headers={"Authorization": "Bearer " + key},
+                json={"link": link},
+            )
+
+        ref, data = await tb.resolve_public(tb.clean(ref), request)
         if (
             data.get("status") != "success"
             or data.get("share", {}).get("password_protected")
@@ -369,7 +376,16 @@ class Feed:
                 )
         return [c for c in clips if c[4] <= dl.LIMIT]
 
-    async def sync_one(self, sid, kind, ref, parent):
+    async def sync_one(self, sid, kind, ref, parent, *, scheduled=False):
+        async with self.sync_lock:
+            current = self.sql(
+                "SELECT due FROM xp_source WHERE scope=? AND id=?", sid
+            ).fetchone()
+            if not current or (scheduled and current[0] > time.time()):
+                return
+            await self._sync_one(sid, kind, ref, parent)
+
+    async def _sync_one(self, sid, kind, ref, parent):
         try:
             if parent:
                 src = self.sql(
@@ -388,7 +404,12 @@ class Feed:
                     parent,
                 ).fetchone():
                     return
-                keep = [self.put(sid, *clip) for clip in reversed(clips)]
+                keep = [
+                    self.put(
+                        sid, *clip, unique=ref if kind in ("folder", "link") else ""
+                    )
+                    for clip in reversed(clips)
+                ]
                 self.sql(
                     "DELETE FROM xp_video WHERE scope=? AND sid=? AND vid NOT IN ("
                     + ",".join("?" for _ in keep)
@@ -437,7 +458,7 @@ class Feed:
                     int(time.time()),
                 ).fetchall()
                 for row in rows:
-                    await self.sync_one(*row)
+                    await self.sync_one(*row, scheduled=True)
                     await asyncio.sleep(3)
                 await asyncio.wait_for(self.wake.wait(), 5 if len(rows) == 10 else 30)
             except TimeoutError:
@@ -624,7 +645,138 @@ def button(label, action):
     return B(label, callback_data="xp:" + action)
 
 
+TABS = dict(
+    all="All",
+    tera="TeraBox",
+    channel="Channels",
+    nasa="NASA",
+    saved="Saved",
+    liked="Liked",
+    history="History",
+    popular="Most played",
+    search="Search",
+    sources="Sources",
+)
+
+
+def empty_text(feed, mode):
+    if mode == "tera":
+        row = feed.sql(
+            """SELECT state FROM xp_source WHERE scope=? AND kind IN ('folder','link')
+            ORDER BY id DESC LIMIT 1"""
+        ).fetchone()
+        if not row:
+            return (
+                "No TeraBox shares connected yet. In /explore choose Add folder once, or Add channel to pick up new share links automatically. "
+                "Your TeraBox login alone does not load a feed."
+            )
+        state = row[0]
+        if state == "No supported clips":
+            state = "No MP4 within the bot's size limit was listed. Try a share with MP4s at the top level."
+        if state in ("Waiting", "Checking…"):
+            state = "Checking the share. Tap Refresh in a moment."
+        return (
+            "No TeraBox videos yet. Latest share · "
+            + state
+            + "\nSee Sources for details."
+        )
+    if mode == "nasa":
+        row = feed.sql(
+            "SELECT state FROM xp_source WHERE scope=? AND kind='nasa' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return (
+            "NASA · "
+            + (row[0] if row else "No topics")
+            + "\nTry /explore discover moon."
+        )
+    if mode == "channel":
+        if feed.sql(
+            "SELECT 1 FROM xp_source WHERE scope=? AND kind='channel'"
+        ).fetchone():
+            return "Waiting for new channel posts with videos or TeraBox links."
+        return "In /explore choose Add channel to follow new videos and public TeraBox shares."
+    return {
+        "saved": "Tap Save on a video to see it here.",
+        "liked": "Tap Like on a video to see it here.",
+        "history": "Videos you play or receive from Explore will appear here.",
+        "popular": "No videos to rank yet. Choose Sources to get started.",
+        "search": "No matching videos. Try another title.",
+    }.get(
+        mode,
+        "No videos yet. Choose TeraBox to connect a folder, or Channels to follow new posts.",
+    )
+
+
+def source_buttons():
+    return [
+        [
+            B("Get video", callback_data="pick:ask:xp_video"),
+            B("Add folder", callback_data="pick:ask:xp_folder"),
+        ],
+        [
+            B("Add channel", callback_data="pick:ask:xp_channel"),
+            button("Check Worker", "check"),
+        ],
+    ]
+
+
+async def worker_status(feed):
+    try:
+        try:
+            await asyncio.wait_for(tb.probe(*tb.credentials()), 25)
+            result = "Worker key accepted. A session is configured. Use Get video to test a real share."
+        except tb.Error as exc:
+            result = str(exc)
+        except Exception:
+            result = "Worker check failed. Check connectivity and try again."
+        await feed.bot.send_message(feed.owner, "Explore · TeraBox\n" + result)
+    finally:
+        feed.checking = False
+
+
+async def report_sync(feed, row, msg):
+    try:
+        await feed.sync_one(*row)
+        info = feed.sql(
+            "SELECT state FROM xp_source WHERE scope=? AND id=?", row[0]
+        ).fetchone()
+        state = info[0] if info else "Source removed."
+        note = f"Source {row[0]} · {state}"
+        text, keys = screen(feed, "tera", note=note)
+        try:
+            await msg.edit_text(text, reply_markup=keys, disable_web_page_preview=True)
+        except TelegramError:
+            await feed.bot.send_message(
+                feed.owner, text, reply_markup=keys, disable_web_page_preview=True
+            )
+    finally:
+        feed.refreshing = False
+
+
+async def check_source(feed, ctx, row):
+    if feed.refreshing:
+        return await feed.bot.send_message(
+            feed.owner, "TeraBox sync in progress. Check Sources shortly."
+        )
+    feed.refreshing = True
+    try:
+        with feed.db:
+            feed.sql(
+                "UPDATE xp_source SET due=?2, state='Checking…' WHERE scope=?1 AND id=?3",
+                int(time.time()) + 90,
+                row[0],
+            )
+        msg = await feed.bot.send_message(feed.owner, "Checking TeraBox share…")
+        ctx.application.create_task(report_sync(feed, row, msg))
+    except BaseException:
+        feed.refreshing = False
+        raise
+
+
 def screen(feed, mode="all", vid="", delta=0, note=""):
+    def tab(name):
+        return button(("✓ " if name == mode else "") + TABS[name], name)
+
     buttons = []
     if feed.runner and (url := app_url()):
         buttons.append([B("Open swipe feed ↗", web_app=WebAppInfo(url=url))])
@@ -643,6 +795,7 @@ def screen(feed, mode="all", vid="", delta=0, note=""):
         if issues:
             text += "\nLatest channel share · " + issues[0]
         text += "\n\n" + HELP
+        buttons += source_buttons()
         buttons.append([button("Sync now", "sync"), button("Back", "all")])
     else:
         rows = feed.items(mode, feed.search if mode == "search" else "")
@@ -668,23 +821,27 @@ def screen(feed, mode="all", vid="", delta=0, note=""):
                 ],
             ]
         else:
-            text = "Explore · Nothing here yet\n\nChoose Sources to add a channel or folder. New sources sync in the background."
+            text = f"Explore · {TABS.get(mode,'All')}\n\n" + empty_text(feed, mode)
+        if mode == "tera":
+            buttons += source_buttons()
+        elif mode == "channel":
+            buttons.append([B("Add channel", callback_data="pick:ask:xp_channel")])
         buttons += [
             [
-                button("All", "all"),
-                button("TeraBox", "tera"),
-                button("Channels", "channel"),
-                button("NASA", "nasa"),
+                tab("all"),
+                tab("tera"),
+                tab("channel"),
+                tab("nasa"),
             ],
             [
-                button("Saved", "saved"),
-                button("Liked", "liked"),
-                button("History", "history"),
+                tab("saved"),
+                tab("liked"),
+                tab("history"),
             ],
             [
-                button("Most played", "popular"),
+                tab("popular"),
                 button("Sources", "sources"),
-                button("Refresh", "all"),
+                button("Refresh", "refresh:" + ("all" if mode == "shuffle" else mode)),
             ],
         ]
         text += "\n\n/explore search words"
@@ -730,8 +887,9 @@ async def command(update, ctx):
                     feed.backfill(sid, chat.id)
                 note = "Channel connected. Listening for new posts."
             elif name == "folder":
-                feed.add("folder", tb.clean(arg), "TeraBox folder")
-                note = "TeraBox sync queued."
+                ref = tb.clean(arg)
+                sid = feed.add("folder", ref, "TeraBox folder")
+                return await check_source(feed, ctx, (sid, "folder", ref, 0))
             else:
                 if not re.fullmatch(r"[\w -]{1,50}", arg):
                     raise tb.Error("Enter a short public NASA topic.")
@@ -758,7 +916,33 @@ async def tap(update, ctx):
     if not panel.owner(update, ctx) or not (feed := ctx.bot_data.get("explore")):
         return await q.answer("Unavailable")
     parts = q.data.split(":")[1:]
-    if len(parts) == 1 and parts[0] in (*FILTERS, "sources", "shuffle", "sync"):
+    if parts == ["check"]:
+        if feed.checking:
+            return await q.answer("Worker check in progress…")
+        await q.answer("Checking Worker…")
+        feed.checking = True
+        ctx.application.create_task(worker_status(feed))
+        return
+    note = ""
+    if len(parts) == 2 and parts[0] == "refresh" and parts[1] in (*FILTERS, "search"):
+        mode, vid, delta = parts[1], "", 0
+        if mode == "tera":
+            row = feed.sql(
+                """SELECT id,kind,ref,parent FROM xp_source WHERE scope=? AND kind IN ('folder','link')
+              ORDER BY id DESC LIMIT 1"""
+            ).fetchone()
+            if row:
+                if feed.refreshing:
+                    return await q.answer("Already checking TeraBox…")
+                await q.answer("Refreshing the latest share…")
+                return await check_source(feed, ctx, row)
+            note = "Choose Add folder or Add channel to start."
+        elif mode in ("all", "nasa"):
+            with feed.db:
+                feed.sql("UPDATE xp_source SET due=0 WHERE scope=? AND kind='nasa'")
+            feed.wake.set()
+            note = "NASA refresh queued. Check Sources shortly."
+    elif len(parts) == 1 and parts[0] in (*FILTERS, "sources", "shuffle", "sync"):
         mode, vid, delta = parts[0], "", 0
         if mode == "sync":
             sync(feed)
@@ -780,8 +964,15 @@ async def tap(update, ctx):
             return await q.answer("Expired. Open /explore again.")
     else:
         return await q.answer("Unavailable")
-    await q.answer("Refreshing…" if parts[0] == "sync" else None)
-    text, keys = screen(feed, mode, vid, delta)
+    toast = {
+        "sync": "Refresh queued",
+        "refresh": "Refreshing…",
+        "next": "Next video",
+        "prev": "Previous video",
+        "shuffle": "Shuffle",
+    }
+    await q.answer(toast.get(parts[0], TABS.get(parts[0], "Explore")))
+    text, keys = screen(feed, mode, vid, delta, note)
     try:
         await q.edit_message_text(
             text, reply_markup=keys, disable_web_page_preview=True
