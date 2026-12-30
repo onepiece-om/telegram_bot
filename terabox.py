@@ -30,6 +30,10 @@ class NotFound(Error):
     pass
 
 
+class MultipleVideos(Error):
+    pass
+
+
 class TooLarge(Error):
     pass
 
@@ -131,7 +135,7 @@ def choose(obj, limit):
     if not videos:
         raise Error("TeraBox · No video in this share.")
     if len(videos) != 1 or share.get("truncated"):
-        raise Error("TeraBox · Please send a share with just one video.")
+        raise MultipleVideos("TeraBox · Multiple files. Use Add folder in /explore tera to choose an MP4.")
     video = videos[0]
     ident = str(video.get("fs_id", ""))
     if not re.fullmatch("[0-9]{1,24}", ident):
@@ -143,8 +147,17 @@ def choose(obj, limit):
     return ident, size
 
 
+async def stream_status(response):
+    try:
+        await check(response)
+    except NotFound:
+        raise Error("TB-STREAM-404 · Share listed, but the Worker could not open the video. Retry with a fresh public link.") from None
+    except Error as exc:
+        raise Error(f"TB-STREAM-{response.status} · {exc}") from None
+
+
 async def save_stream(response, folder, size, limit, progress):
-    await check(response)
+    await stream_status(response)
     if response.content_type not in {"video/mp4", "application/mp4", "application/octet-stream",
                                      "binary/octet-stream", "video/quicktime", "video/x-m4v"}:
         raise Error("TeraBox · Expected an MP4 video.")
@@ -171,20 +184,49 @@ async def save_stream(response, folder, size, limit, progress):
     return path
 
 
+def variants(link):
+    """Public share aliases. Keep the short ID intact and verify alternate results."""
+    u = urlsplit(link)
+    if u.path.startswith("/s/"):
+        code = u.path.rsplit("/", 1)[1]
+        if len(code) < 2 or not code.startswith("1"):
+            return
+    else:
+        code = "1" + parse_qs(u.query)["surl"][0]
+        if len(code) > 256:
+            return
+    if u.hostname in ("terasharefile.com","www.terasharefile.com","terasharelink.com","www.terasharelink.com"):
+        yield code, "https://terabox.com/s/" + code
+        yield code, "https://1024tera.com/s/" + code
+    elif not u.path.startswith("/s/"):
+        yield code, "https://terabox.com/s/" + code
+    long_form = "https://www.terabox.com/sharing/link?surl=" + code[1:]
+    if long_form != link:
+        yield code, long_form
+
+
 async def resolve_public(link, request):
-    """Retry one equivalent public share form on explicit resolver not_found only."""
+    link = clean(link)
     try:
-        return link, await request(link)
-    except NotFound:
-        match = re.fullmatch(r"/s/(1([A-Za-z0-9_-]{1,255}))", urlsplit(link).path)
-        if not match:
+        try:
+            return link, await request(link)
+        except NotFound:
+            for expected, alternate in variants(link):
+                try:
+                    data = await request(alternate)
+                except NotFound:
+                    continue
+                share = data.get("share")
+                if not isinstance(share, dict) or share.get("id") != expected:
+                    raise Error("TB-ID · Worker did not confirm the same share. Try a fresh public link.")
+                if share.get("password_protected"):
+                    raise Error("TeraBox · Password-protected share.")
+                return alternate, data
+            raise Error("TB-LIST-404 · Worker found no share listing. Check access or try a fresh public link.")
+    except Error as exc:
+        if str(exc).startswith("TB-"):
             raise
-        alternate = clean("https://www.terabox.com/sharing/link?surl=" + match[2])
-        data = await request(alternate)
-        share = data.get("share")
-        if not isinstance(share, dict) or share.get("id") != match[1]:
-            raise
-        return alternate, data
+        raise Error("TB-LIST · " + str(exc)) from None
 
 
 async def fetch(url, folder, limit, timeout, progress):

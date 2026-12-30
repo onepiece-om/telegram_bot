@@ -850,6 +850,12 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             if tera:
                 try:
                     path = await terabox.fetch(url, folder, limit, TIMEOUT, monitor.progress)
+                except terabox.MultipleVideos as exc:
+                    feed = ctx.bot_data.get("explore")
+                    if feed and chat == feed.owner and owner:
+                        await feed.offer_folder(url)
+                        return
+                    raise Failed(str(exc)) from None
                 except terabox.TooLarge:
                     raise TooBig from None
                 except terabox.Error as exc:

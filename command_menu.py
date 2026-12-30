@@ -104,8 +104,9 @@ LABELS = dict(
     remove="Remove post",
     caption="Reel caption",
 )
-EXPLORE_INPUTS = {"xp_folder": ("explore", "folder "), "xp_channel": ("explore", "channel "), "xp_video": ("dl", "")}
+EXPLORE_INPUTS = {"xp_test": ("explore", "test "), "xp_folder": ("explore", "folder "), "xp_channel": ("explore", "channel "), "xp_video": ("dl", "")}
 ASK = dict(
+    xp_test="Reply with one public TeraBox share. I will check the listing and the first MP4 header without adding a source.",
     xp_folder="Reply with one public TeraBox folder or video link. Explore will remember this source and check it for new MP4s.",
     xp_channel="Add FindBuddy as admin to your channel. Reply with @channelname or its -100 ID to follow new posts.",
     xp_video="Reply with one public TeraBox MP4 share for a one-time download. Use Add folder for multiple videos.",

@@ -694,3 +694,148 @@ class Explore(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.post.call_count, 3)
             self.assertEqual(session.get.call_count, 2)
             self.assertIn("fresh public link", res["text"])
+
+    async def test_alias_lookup_owner_video(self):
+        link = "https://terasharefile.com/s/1TestLink"
+        with patch.object(xp.tb.aiohttp, "ClientSession") as client:
+            session = client.return_value.__aenter__.return_value = MagicMock()
+            session.post.side_effect = [
+                tera.failure("not_found", 404),
+                tera.obj(
+                    {
+                        "status": "success",
+                        "share": {"id": "1TestLink"},
+                        "files": [
+                            {
+                                "fs_id": "987",
+                                "file_name": "test.mp4",
+                                "size_bytes": len(self.clip),
+                            }
+                        ],
+                    }
+                ),
+            ]
+            session.get.return_value = media.Page(self.clip, "video/mp4")
+            parent = await menu.Menus.ask(self, "xp_video")
+            name, _ = await self.dispatch(link, reply_to_message=parent)
+            self.assertEqual(name, "sendVideo")
+            self.assertEqual(
+                session.get.call_args.kwargs["params"]["link"],
+                "https://terabox.com/s/1TestLink",
+            )
+            self.assertNotIn("1TestLink", "".join(self.db.iterdump()))
+
+    async def test_alias_exhaustion(self):
+        link = "https://terasharefile.com/s/1TestLink"
+        self.mock.request.side_effect = lambda *a, **kw: tera.failure("not_found", 404)
+        _, data = await self.dispatch("/explore test " + link)
+        self.assertIn("TB-LIST-404", data["text"])
+        self.assertNotIn(tera.SECRET, str(data))
+        self.assertNotIn(link, str(data))
+        self.assertEqual(self.mock.request.call_count, 4)
+        self.mock.get.assert_not_called()
+
+    async def test_preview_domain_same_id(self):
+        link = "https://terasharefile.com/s/1TestLink"
+        self.mock.request.side_effect = [
+            tera.failure("not_found", 404),
+            tera.failure("not_found", 404),
+            tera.obj(
+                {
+                    "status": "success",
+                    "share": {"id": "1TestLink"},
+                    "files": [{"file_name": "a.mp4", "fs_id": "12"}],
+                }
+            ),
+        ]
+        _, data = await self.dispatch("/explore folder " + link)
+        self.assertIn("a.mp4", data["text"])
+        self.assertEqual(
+            self.mock.request.call_args.kwargs["json"]["link"],
+            "https://1024tera.com/s/1TestLink",
+        )
+
+    async def test_alias_stop_on_verification(self):
+        self.mock.request.side_effect = [
+            tera.failure("not_found", 404),
+            tera.failure("verification_required", 503),
+        ]
+        _, data = await self.dispatch(
+            "/explore test https://terasharefile.com/s/1TestLink"
+        )
+        self.assertIn("verification", data["text"])
+        self.assertEqual(self.mock.request.call_count, 2)
+        self.mock.get.assert_not_called()
+
+    async def test_link_check_stream_error(self):
+        self.mock.get.return_value = tera.failure("not_found", 404)
+        parent = await menu.Menus.ask(self, "xp_test")
+        _, data = await self.dispatch(tera.LINK, reply_to_message=parent)
+        self.assertIn("TB-STREAM-404", data["text"])
+        self.assertNotIn("secret-message", str(data))
+        self.assertNotIn(tera.SECRET, str(data))
+        self.assertFalse(self.feed.checking)
+
+    async def test_link_check_range_and_privacy(self):
+        page = media.Page(self.clip[:32], "video/mp4", 206)
+        page.headers["Content-Range"] = f"bytes 0-31/{len(self.clip)}"
+        self.mock.get.return_value = page
+        _, data = await self.dispatch("/explore test " + tera.LINK)
+        self.assertIn("TB-OK", data["text"])
+        self.assertEqual(
+            self.mock.get.call_args.kwargs["headers"]["Range"], "bytes=0-31"
+        )
+        self.assertNotIn("1TestLink", "".join(self.db.iterdump()))
+        self.assertFalse(any(n == "sendVideo" for n, _ in self.net.calls))
+
+    async def test_bad_header(self):
+        self.mock.get.return_value = media.Page(b"<html>Login</html>", "text/html")
+        _, data = await self.dispatch("/explore test " + tera.LINK)
+        self.assertIn("TB-FORMAT", data["text"])
+        self.assertNotIn("TB-OK", data["text"])
+
+    async def test_multiple_offer_consent(self):
+        listing = {
+            "status": "success",
+            "files": [
+                {"file_name": str(i) + ".mp4", "fs_id": str(i)} for i in (17, 18)
+            ],
+        }
+        with patch.object(xp.tb.aiohttp, "ClientSession") as client:
+            session = client.return_value.__aenter__.return_value = MagicMock()
+            session.post.return_value = tera.obj(listing)
+            _, data = await self.dispatch("/dl " + tera.LINK)
+            self.assertIn("Add to Explore", str(data))
+            self.assertNotIn(tera.LINK, str(data))
+            self.assertNotIn("1TestLink", "".join(self.db.iterdump()))
+            action = data["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await self.tap(action, uid=16)
+            self.assertFalse(self.feed.items("tera"))
+            self.mock.request.return_value = tera.obj(listing)
+            calls = await self.tap(action)
+            self.assertEqual(len(self.feed.items("tera")), 2)
+            self.assertIn("17.mp4", str(calls))
+            self.assertIn("Expired", str(await self.tap(action)))
+            self.assertIsNone(self.feed.pending_folder)
+
+    async def test_no_cross_source_on_failed_add(self):
+        await self.fill()
+        self.mock.request.return_value = tera.failure("cookie_invalid", 502)
+        _, data = await self.dispatch("/explore folder " + tera.LINK + "New")
+        self.assertIn("Renew", data["text"])
+        self.assertNotIn("sample.mp4", data["text"])
+        self.assertNotIn("xp:send:", str(data))
+        self.assertEqual(len(self.feed.items("tera")), 1)
+
+    async def test_private_check_only(self):
+        await self.dispatch("/explore test " + tera.LINK, uid=16)
+        await self.tap("pick:ask:xp_test", uid=16)
+        self.mock.request.assert_not_called()
+        self.mock.get.assert_not_called()
+
+    async def test_expired_offer(self):
+        await self.feed.offer_folder(tera.LINK)
+        token, _, link = self.feed.pending_folder
+        self.feed.pending_folder = (token, 0, link)
+        self.assertIn("Expired", str(await self.tap("xp:add:" + token)))
+        self.mock.request.assert_not_called()

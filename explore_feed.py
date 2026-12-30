@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import logging
 import random
+import secrets
 import os
 import re
 import shutil
@@ -72,6 +73,7 @@ class Feed:
         self.search = ""
         self.sync_lock = asyncio.Lock()
         self.checking = False
+        self.pending_folder = None
         self.refreshing = False
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS xp_source(
@@ -121,6 +123,20 @@ class Feed:
             ).fetchone()[0]
         self.wake.set()
         return sid
+
+    async def offer_folder(self, link):
+        token = secrets.token_hex(10)
+        self.pending_folder = (token, time.monotonic() + 300, tb.clean(link))
+        asyncio.get_running_loop().call_later(300, self.forget_offer, token)
+        await self.bot.send_message(
+            self.owner,
+            "TeraBox · Multiple files. Add this share to your private Explore to select a video. The button expires in 5 minutes.",
+            reply_markup=K([[button("Add to Explore", "add:" + token)]]),
+        )
+
+    def forget_offer(self, token):
+        if self.pending_folder and self.pending_folder[0] == token:
+            self.pending_folder = None
 
     def backfill(self, sid, cid):
         if cid not in channel.CHANNELS:
@@ -341,6 +357,9 @@ class Feed:
                 ):
                     clips.append(("nasa", name, code, "", 0))
             return clips
+        return await self.tera_clips(ref)
+
+    async def tera_clips(self, ref):
         origin, key = tb.credentials()
 
         async def request(link):
@@ -353,17 +372,27 @@ class Feed:
         ref, data = await tb.resolve_public(tb.clean(ref), request)
         if (
             data.get("status") != "success"
+            or not isinstance(data.get("share", {}), dict)
             or data.get("share", {}).get("password_protected")
             or not isinstance(data.get("files"), list)
         ):
             raise tb.Error("Unavailable or protected share.")
         clips = []
         for file in data["files"][:200]:
+            if not isinstance(file, dict):
+                continue
             name = str(file.get("file_name") or "TeraBox video")
             fid = str(file.get("fs_id", ""))
             size = str(file.get("size_bytes", 0))
             if re.fullmatch(r"[0-9]{1,24}", fid) and (
-                name.lower().endswith(".mp4") or file.get("mime_type") == "video/mp4"
+                name.strip().lower().endswith(".mp4")
+                or str(file.get("mime_type")).lower().partition(";")[0].strip()
+                == "video/mp4"
+                or (
+                    file.get("category") == "video"
+                    and "." not in name
+                    and file.get("mime_type") in (None, "", "application/octet-stream")
+                )
             ):
                 clips.append(
                     (
@@ -419,7 +448,7 @@ class Feed:
                 )
             note = f"{len(set(keep))} clips" if keep else "No supported clips"
         except tb.Error as exc:
-            note = str(exc)[:100]
+            note = str(exc)[:160]
         except Exception as exc:
             note = "Retry later · " + type(exc).__name__
         with self.db:
@@ -717,14 +746,79 @@ def source_buttons():
             B("Add channel", callback_data="pick:ask:xp_channel"),
             button("Check Worker", "check"),
         ],
+        [B("Test link", callback_data="pick:ask:xp_test")],
     ]
+
+
+async def test_share(feed, ref, msg):
+    stage = "LIST"
+    try:
+        async with asyncio.timeout(80):
+            clips = await feed.tera_clips(ref)
+            if not clips:
+                raise tb.Error(
+                    "TB-FILES · Share opened, but no supported MP4 fits the upload limit."
+                )
+            _, _, link, fid, size = clips[0]
+            stage = "STREAM"
+            origin, key = tb.credentials()
+            async with feed.session.get(
+                origin + "/stream",
+                headers={
+                    "Authorization": "Bearer " + key,
+                    "Range": "bytes=0-31",
+                    "Accept-Encoding": "identity",
+                },
+                params={"link": link, "fs_id": fid, "download": "1"},
+                timeout=aiohttp.ClientTimeout(total=20),
+                allow_redirects=False,
+            ) as r:
+                if r.status not in (200, 206):
+                    await tb.stream_status(r)
+                if r.status == 206 and not r.headers.get(
+                    "Content-Range", ""
+                ).lower().startswith("bytes 0-"):
+                    raise tb.Error(
+                        "TB-RANGE · Worker did not return the start of the video."
+                    )
+                if r.content_type not in {
+                    "video/mp4",
+                    "application/mp4",
+                    "application/octet-stream",
+                    "binary/octet-stream",
+                    "video/quicktime",
+                    "video/x-m4v",
+                }:
+                    raise tb.Error("TB-FORMAT · Worker did not return an MP4 response.")
+                head = bytearray()
+                async for chunk in r.content.iter_chunked(32):
+                    head.extend(chunk[: 32 - len(head)])
+                    if len(head) >= 12:
+                        break
+                if len(head) < 12 or head[4:8] != b"ftyp":
+                    raise tb.Error("TB-FORMAT · MP4 header missing or incomplete.")
+            result = f"TB-OK · {len(clips)} video candidate(s). The first MP4 header opened. Full download and Telegram delivery still need a test."
+    except tb.Error as exc:
+        result = str(exc)
+    except TimeoutError:
+        result = f"TB-{stage}-TIMEOUT · Worker timed out."
+    except Exception:
+        result = f"TB-{stage}-ERROR · Worker connection or response failed."
+    finally:
+        feed.checking = False
+    try:
+        await msg.edit_text(result, reply_markup=K(source_buttons()))
+    except TelegramError:
+        await feed.bot.send_message(
+            feed.owner, result, reply_markup=K(source_buttons())
+        )
 
 
 async def worker_status(feed):
     try:
         try:
             await asyncio.wait_for(tb.probe(*tb.credentials()), 25)
-            result = "Worker key accepted. A session is configured. Use Get video to test a real share."
+            result = "Worker key accepted. A session is configured. Use Test link to check a real share."
         except tb.Error as exc:
             result = str(exc)
         except Exception:
@@ -742,7 +836,18 @@ async def report_sync(feed, row, msg):
         ).fetchone()
         state = info[0] if info else "Source removed."
         note = f"Source {row[0]} · {state}"
-        text, keys = screen(feed, "tera", note=note)
+        selected = feed.sql(
+            "SELECT vid FROM xp_video WHERE scope=? AND sid=? ORDER BY seq DESC LIMIT 1",
+            row[0],
+        ).fetchone()
+        if selected and state.endswith(" clips"):
+            text, keys = screen(feed, "tera", vid=selected[0], note=note)
+        else:
+            text = "Explore · TeraBox\n" + note
+            keys = K(
+                source_buttons()
+                + [[button("Sources", "sources"), button("Back", "tera")]]
+            )
         try:
             await msg.edit_text(text, reply_markup=keys, disable_web_page_preview=True)
         except TelegramError:
@@ -788,7 +893,7 @@ def screen(feed, mode="all", vid="", delta=0, note=""):
             FROM xp_source s WHERE scope=? AND parent=0 ORDER BY id DESC LIMIT 25"""
         ).fetchall()
         for sid, kind, label, state, count in rows:
-            status = "New posts" if kind == "channel" else state[:50]
+            status = "New posts" if kind == "channel" else state
             text += f"\n{sid} · {label[:43]} · {count} videos · {status[:38]}"
         issues = feed.sql("""SELECT state FROM xp_source WHERE scope=? AND parent>0
             AND state NOT LIKE '% clips' ORDER BY id DESC LIMIT 1""").fetchone()
@@ -824,6 +929,16 @@ def screen(feed, mode="all", vid="", delta=0, note=""):
             text = f"Explore · {TABS.get(mode,'All')}\n\n" + empty_text(feed, mode)
         if mode == "tera":
             buttons += source_buttons()
+            if feed.pending_folder and feed.pending_folder[1] > time.monotonic():
+                buttons.insert(
+                    0,
+                    [
+                        button(
+                            "Add last multi-file share to Explore",
+                            "add:" + feed.pending_folder[0],
+                        )
+                    ],
+                )
         elif mode == "channel":
             buttons.append([B("Add channel", callback_data="pick:ask:xp_channel")])
         buttons += [
@@ -856,6 +971,16 @@ async def command(update, ctx):
     arg = " ".join(args[1:]).strip()
     mode, note = "sources", ""
     try:
+        if name == "test" and arg:
+            if feed.checking:
+                return await update.message.reply_text("Already checking TeraBox…")
+            ref = tb.clean(arg)
+            msg = await update.message.reply_text(
+                "Checking the share and first MP4 header…"
+            )
+            feed.checking = True
+            ctx.application.create_task(test_share(feed, ref, msg))
+            return
         if name in FILTERS and not arg:
             mode = name
         elif name == "search":
@@ -916,6 +1041,22 @@ async def tap(update, ctx):
     if not panel.owner(update, ctx) or not (feed := ctx.bot_data.get("explore")):
         return await q.answer("Unavailable")
     parts = q.data.split(":")[1:]
+    if len(parts) == 2 and parts[0] == "add":
+        current = feed.pending_folder
+        if not current or current[0] != parts[1] or current[1] <= time.monotonic():
+            return await q.answer("Expired. Use Add folder.", show_alert=True)
+        if (
+            feed.sql(
+                "SELECT count(*) FROM xp_source WHERE scope=? AND parent=0"
+            ).fetchone()[0]
+            >= 25
+        ):
+            return await q.answer("Remove a source first.", show_alert=True)
+        feed.forget_offer(parts[1])
+        ref = current[2]
+        sid = feed.add("folder", ref, "TeraBox folder")
+        await q.answer("Adding to Explore…")
+        return await check_source(feed, ctx, (sid, "folder", ref, 0))
     if parts == ["check"]:
         if feed.checking:
             return await q.answer("Worker check in progress…")
