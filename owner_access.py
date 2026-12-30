@@ -10,7 +10,7 @@ LOG = logging.getLogger(__name__)
 PANEL = {"health", "dashboard", "stats", "errors", "sources", "growth",
          "queue", "progress", "large", "screen"}
 # Private flows share a user's DM state, so start them in the actual owner DM.
-PRIVATE = {"backup", "broadcast", "announce", "history", "group", "language",
+PRIVATE = {"explore", "backup", "broadcast", "announce", "history", "group", "language",
            "match", "chat", "exit", "block", "report", "media", "testvisit",
            "paysupport", "terms", "jobprofile", "jobfilters", "alerts", "saved",
            "jobs", "govt", "private", "study", "job", "sarkari", "padhai", "channel",

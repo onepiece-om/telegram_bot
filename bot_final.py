@@ -32,6 +32,7 @@ from telegram.ext import (
 )
 
 import command_menu as cm
+import explore_feed
 import monitor
 import interface
 import feedback
@@ -798,6 +799,7 @@ async def start(app):
     if app.bot_data.get("enable_refresh"):
         app.bot_data["alert_task"] = asyncio.create_task(alerts.worker(app))
     app.bot_data["session"] = aiohttp.ClientSession()
+    await explore_feed.start(app)
     if app.bot_data.get("enable_refresh"):
         app.bot_data["monitor_task"]=asyncio.create_task(monitor.periodic(app.bot_data))
         app.bot_data["dl_task"] = asyncio.create_task(download.worker(app))
@@ -830,6 +832,7 @@ async def start(app):
 
 
 async def stop(app):
+    await explore_feed.stop(app)
     for task in (app.bot_data.get('monitor_task'),app.bot_data.get('live_probe')):
         if task:
             task.cancel()
@@ -879,6 +882,7 @@ async def on_error(update, ctx):
 
 
 async def receive_post(update, ctx):
+    explore_feed.ingest(update, ctx)
     if not await job_updates.ingest(update, ctx):
         await channel.on_post(update, ctx)
 
@@ -933,6 +937,8 @@ def build(token, request=None):
     app.add_handler(CallbackQueryHandler(extras.quality, pattern=r"^pref:quality:"), group=-8)
     app.add_handler(CommandHandler(["match","history"],extras.settings,filters=dm))
     app.add_handler(CallbackQueryHandler(extras.settings, pattern=r"^pref:(?:match|language|interest|history):[a-zA-Z0-9]+$"))
+    app.add_handler(CommandHandler("explore", explore_feed.command, filters=dm))
+    app.add_handler(CallbackQueryHandler(explore_feed.tap, pattern=r"^xp:"))
     cm.register(app)
     app.add_handler(CommandHandler(["saved","alerts","jobfilters"],career.handle,filters=dm))
     app.add_handler(CallbackQueryHandler(career.handle,pattern=r"^(?:career:(?:saved|alerts|filters|reset|off|(?:view|remove|level|pay|due|jobs|news):[a-zA-Z0-9]+)|alert:off)$"))
