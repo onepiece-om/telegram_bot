@@ -4,6 +4,7 @@ import asyncio, contextvars, os, shutil, tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 import aiohttp, imageio_ffmpeg
+import error_report
 import feedback
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from telegram.error import TelegramError
@@ -291,8 +292,10 @@ async def convert(path, output, limit):
         raise dl.TooBig
 
 
-async def audio_job(ctx, chat, topic, url):
+async def audio_job(ctx, chat, topic, url, owner=True):
     import download as dl
+
+    limit = dl.LIMIT if owner else dl.PUBLIC_LIMIT
 
     async with dl.BUSY:
         try:
@@ -301,10 +304,12 @@ async def audio_job(ctx, chat, topic, url):
             with tempfile.TemporaryDirectory(prefix=dl.PREFIX, dir=dl.FOLDER) as folder:
                 session = ctx.bot_data["session"]
                 hint = {}
-                try:
-                    path = await dl.direct(session, url, folder, hint)
-                except (aiohttp.ClientError, TimeoutError):
-                    path = None
+                path = None
+                if owner:  # Strangers only get the supported video sites.
+                    try:
+                        path = await dl.direct(session, url, folder, hint)
+                    except (aiohttp.ClientError, TimeoutError):
+                        pass
                 if path is None and dl.diskwala(url):
                     if hint.get("download"):
                         path = await dl.direct(
@@ -313,15 +318,15 @@ async def audio_job(ctx, chat, topic, url):
                     if path is None:
                         raise dl.Failed("Direct video unavailable.")
                 if path is None:
-                    path = await dl.media(url, folder, True)
-                if path.stat().st_size > dl.LIMIT:
+                    path = await dl.media(url, folder, owner)
+                if path.stat().st_size > limit:
                     raise dl.TooBig
                 out = Path(folder) / "FindBuddy-audio.mp3"
                 if path == out:
                     out = Path(folder) / "FindBuddy-converted.mp3"
                 feedback.stage("Converting to MP3…")
-                await convert(path, out, dl.LIMIT)
-                if not await disk_import.safe(ctx, chat, topic):
+                await convert(path, out, limit)
+                if owner and not await disk_import.safe(ctx, chat, topic):
                     return
                 if dl.LOCAL:
                     os.chmod(folder, 0o755)
@@ -337,7 +342,8 @@ async def audio_job(ctx, chat, topic, url):
                         **topic,
                     )
                 dl.expire_later(ctx.bot_data["db"], chat, sent.message_id)
-                record(ctx, url, "MP3")
+                if owner:
+                    record(ctx, url, "MP3")
                 return
         except (
             OSError,
@@ -346,6 +352,7 @@ async def audio_job(ctx, chat, topic, url):
             TelegramError,
             aiohttp.ClientError,
             TimeoutError,
+            dl.ReelFailure,
         ) as e:
             panel.error(ctx.bot_data, ctx.bot.id, "Audio " + type(e).__name__)
             error = (
@@ -353,7 +360,9 @@ async def audio_job(ctx, chat, topic, url):
                 if isinstance(e, dl.TooBig)
                 else "Could not extract audio. Use a supported video with an audio track."
             )
-        if await disk_import.safe(ctx, chat, topic):
+        if not owner:
+            await error_report.send(ctx, "Audio", error)
+        if not owner or await disk_import.safe(ctx, chat, topic):
             await ctx.bot.send_message(chat_id=chat, text=error, **topic)
 
 

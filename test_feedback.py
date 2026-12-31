@@ -143,7 +143,7 @@ class Feedback(unittest.IsolatedAsyncioTestCase):
         await lock.acquire()
         with patch.object(dl, "BUSY", lock), patch.object(dl, "resolve", return_value=LINK):
             asyncio.get_running_loop().call_later(.07, lock.release)
-            await self.dispatch(LINK, uid=18)
+            await self.dispatch("/dl " + LINK, uid=18)
         self.check("queued", 18)
         edits = [p["text"] for n,p in self.net.calls if n=="editMessageText"]
         self.assertEqual(edits, ["⏳ Downloading video…"])

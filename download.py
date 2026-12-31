@@ -1092,5 +1092,11 @@ async def pasted_private(update, ctx):
         if not public_auto(db, chat.id):
             await ctx.bot.send_message(chat_id=chat.id, text="Auto download is off. Use /dl LINK or /dl on.")
             return True
+        if "room" not in ctx.bot_data:
+            chat_safety.create(db)
+        if not chat_safety.restricted(db, chat.id):
+            import linkmenu  # imports this module
+            await linkmenu.offer(ctx, chat.id, url, owner=False)
+            return True
     await start(update, ctx)
     return True

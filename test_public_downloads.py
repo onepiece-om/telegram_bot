@@ -38,16 +38,25 @@ class PublicDownloads(unittest.IsolatedAsyncioTestCase):
             return out
         self.media.side_effect = extracted
 
+    async def paste(self, link, uid):
+        """A public paste shows the menu. Tap Video and return the last call."""
+        _, args = await self.dispatch(link, uid=uid)
+        self.assertEqual(args.get("text"), "Is link ka kya karein?")
+        data = args["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        return (await self.tap(data, uid=uid))[-1]
+
     async def test_three_social_sites_auto_and_manual(self):
         for i, link in enumerate([IG+"?igsh=abc", YT, FB, "/dl "+IG, "/dl "+YT, "/dl "+FB]):
             uid = 30 + i
             before = len(self.net.calls)
-            name, args = await self.dispatch(link, uid=uid)
+            send = self.dispatch if link.startswith("/") else self.paste
+            name, args = await send(link, uid=uid)
             self.assertEqual((name, args.get("chat_id")), ("sendVideo", uid))
             self.assertEqual(args["width"], 160)
             self.assertNotIn("caption", args)
             self.assertEqual([n for n,p in self.net.calls[before:] if n.startswith("send")
-                              and p.get("chat_id")==uid], ["sendVideo"])
+                              and p.get("chat_id")==uid],
+                             ["sendVideo"] if link.startswith("/") else ["sendMessage", "sendVideo"])
         self.assertEqual(self.media.await_count, 6)
         self.assertEqual(self.media.await_args_list[0].args[0], IG)
         self.direct.assert_not_awaited()
@@ -65,7 +74,7 @@ class PublicDownloads(unittest.IsolatedAsyncioTestCase):
         await self.dispatch(IG,uid=16)
         self.media.assert_not_awaited()
         await self.tap("pick:pubauto:on",uid=16)
-        self.assertEqual((await self.dispatch(IG,uid=16))[0],"sendVideo")
+        self.assertEqual((await self.paste(IG,16))[0],"sendVideo")
 
     async def test_explicit_request_when_off(self):
         await self.dispatch("/dl off",uid=16)
@@ -75,7 +84,7 @@ class PublicDownloads(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(dl.public_auto(self.db,16))
         await self.dispatch("/dl on",uid=16)
         self.assertTrue(dl.public_auto(self.db,16))
-        self.assertIn("10 min",(await self.dispatch(IG,uid=16))[1]["text"])
+        self.assertIn("10 min",(await self.paste(IG,16))[1]["text"])
         self.media.assert_awaited_once()
 
     async def test_disk_and_untrusted_links(self):

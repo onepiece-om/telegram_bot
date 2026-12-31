@@ -66,6 +66,72 @@ class Menu(unittest.IsolatedAsyncioTestCase):
             await linkmenu.info_job(ctx, 7, YT, "details")
         self.assertEqual(ctx.bot.send_message.await_args.kwargs["text"], "T\n\nD")
 
+    async def test_public_menu_has_only_free_options(self):
+        ctx = context()
+        update = N(effective_chat=N(id=9, type="private"), effective_user=N(id=9),
+                   effective_message=N(text=YT))
+        with patch.object(download, "start", AsyncMock()) as start:
+            self.assertTrue(await download.pasted_private(update, ctx))
+        start.assert_not_called()
+        shown = labels(ctx.bot.send_message.await_args.kwargs["reply_markup"])
+        self.assertIn("🎵 MP3 audio", shown)
+        self.assertNotIn("🎤 Lyrics", shown)
+        self.assertFalse([x for x in shown if "Summary" in x])
+
+    async def test_public_audio_is_limited_and_never_runs_as_owner(self):
+        ctx = context()
+        with patch.object(download, "public", AsyncMock(return_value=True)), \
+                patch.object(linkmenu.extras, "audio_job", lambda *a: a) as job, \
+                patch.object(linkmenu.feedback, "schedule") as schedule:
+            await linkmenu.run_public(ctx, 9, YT, "audio")
+            await linkmenu.run_public(ctx, 9, YT, "audio")
+        schedule.assert_called_once()
+        self.assertIs(schedule.call_args.args[1][-1], False)
+        self.assertIn("10 minutes", ctx.bot.send_message.await_args.kwargs["text"])
+
+    async def test_public_cannot_tap_owner_actions(self):
+        ctx = context()
+        await linkmenu.offer(ctx, 9, YT, owner=False)
+        update = tapped(ctx, "lyrics", user=9)
+        update.callback_query.message.chat_id = 9
+        with patch.object(linkmenu, "run_public", AsyncMock()) as run:
+            with self.assertRaises(ApplicationHandlerStop):
+                await linkmenu.tap(update, ctx)
+        run.assert_not_called()
+
+    async def test_public_menu_has_only_free_options(self):
+        ctx = context()
+        update = N(effective_chat=N(id=9, type="private"), effective_user=N(id=9),
+                   effective_message=N(text=YT))
+        with patch.object(download, "start", AsyncMock()) as start:
+            self.assertTrue(await download.pasted_private(update, ctx))
+        start.assert_not_called()
+        shown = labels(ctx.bot.send_message.await_args.kwargs["reply_markup"])
+        self.assertIn("🎵 MP3 audio", shown)
+        self.assertNotIn("🎤 Lyrics", shown)
+        self.assertFalse([x for x in shown if "Summary" in x])
+
+    async def test_public_audio_is_limited_and_never_runs_as_owner(self):
+        ctx = context()
+        with patch.object(download, "public", AsyncMock(return_value=True)), \
+                patch.object(linkmenu.extras, "audio_job", lambda *a: a), \
+                patch.object(linkmenu.feedback, "schedule") as schedule:
+            await linkmenu.run_public(ctx, 9, YT, "audio")
+            await linkmenu.run_public(ctx, 9, YT, "audio")
+        schedule.assert_called_once()
+        self.assertIs(schedule.call_args.args[1][-1], False)
+        self.assertIn("10 minutes", ctx.bot.send_message.await_args.kwargs["text"])
+
+    async def test_public_cannot_tap_owner_actions(self):
+        ctx = context()
+        await linkmenu.offer(ctx, 9, YT, owner=False)
+        update = tapped(ctx, "lyrics", user=9)
+        update.callback_query.message.chat_id = 9
+        with patch.object(linkmenu, "run_public", AsyncMock()) as run:
+            with self.assertRaises(ApplicationHandlerStop):
+                await linkmenu.tap(update, ctx)
+        run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
