@@ -102,14 +102,26 @@ def code(obj):
     return str(err.get("code")) if isinstance(err, dict) else ""
 
 
+def errno_note(body):
+    """Worker 2.0.4+ says which TeraBox errno it saw. Only integers are shown."""
+    err = body.get("error")
+    nums = err.get("errnos") if isinstance(err, dict) else None
+    if not isinstance(nums, list):
+        return ""
+    nums = [str(n) for n in nums[:5] if type(n) is int and abs(n) < 10**9]
+    return f" (TeraBox errno {', '.join(nums)})" if nums else ""
+
+
 async def check(response):
     if response.status == 200:
         return
     if 300 <= response.status < 400:
         raise Error("TeraBox · Unexpected redirect blocked.")
-    tag = code(await payload(response)) if response.content_type == "application/json" else ""
+    body = await payload(response) if response.content_type == "application/json" else {}
+    tag = code(body)
     if tag == "not_found" and response.status == 404:
-        raise NotFound("TeraBox · Worker couldn't find this share or file. Check the original or try a fresh public link.")
+        raise NotFound("TeraBox · Worker couldn't find this share or file. Check the original or try a fresh public link."
+                       + errno_note(body))
     message = {
         "unauthorized": "Check the Worker API key.",
         "password_required": "Password-protected share.",
@@ -210,7 +222,8 @@ async def resolve_public(link, request):
     try:
         try:
             return link, await request(link)
-        except NotFound:
+        except NotFound as first:
+            note = re.search(r" \(TeraBox errno [-0-9, ]+\)$", str(first))
             for expected, alternate in variants(link):
                 try:
                     data = await request(alternate)
@@ -222,7 +235,8 @@ async def resolve_public(link, request):
                 if share.get("password_protected"):
                     raise Error("TeraBox · Password-protected share.")
                 return alternate, data
-            raise Error("TB-LIST-404 · Worker found no share listing. Check access or try a fresh public link.")
+            raise Error("TB-LIST-404 · Worker found no share listing. Check access or try a fresh public link."
+                        + (note.group() if note else ""))
     except Error as exc:
         if str(exc).startswith("TB-"):
             raise
