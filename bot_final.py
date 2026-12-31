@@ -32,6 +32,7 @@ from telegram.ext import (
 )
 
 import command_menu as cm
+import linkmenu
 import explore_feed
 import monitor
 import interface
@@ -1004,6 +1005,8 @@ def build(token, request=None):
     app.add_handler(
         CommandHandler("summary", summary.start, filters=filters.UpdateType.MESSAGE)
     )
+    app.add_handler(CommandHandler("ask", linkmenu.command, filters=dm))
+    app.add_handler(CallbackQueryHandler(linkmenu.tap, pattern=r"^lm:"))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(InlineQueryHandler(on_inline))
     app.add_handler(

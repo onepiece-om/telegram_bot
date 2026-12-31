@@ -85,6 +85,11 @@ class ReelText(unittest.IsolatedAsyncioTestCase):
     async def test_private_paste_and_empty(self):
         await self.video(topic=None)
         self.assertEqual((await self.dispatch("summary"))[1]["text"], "Demo 🌸")
+        # Direct paste-download is what /ask off selects.
+        import linkmenu
+        linkmenu.enabled(self.ctx.bot_data["db"])
+        with self.ctx.bot_data["db"] as db:
+            db.execute("INSERT OR REPLACE INTO link_menu VALUES(15,1)")
         await self.video("", None, True)
         self.assertIn("nahi diya", (await self.dispatch("/lyrics"))[1]["text"])
 

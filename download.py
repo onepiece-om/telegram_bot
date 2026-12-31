@@ -1062,6 +1062,12 @@ async def pasted_private(update, ctx):
     if is_owner(update, ctx):
         if not is_download_topic(db, chat.id, 0):
             return False
+        import linkmenu  # imports this module
+        # TeraBox and DiskWala have one job each, so they download at once.
+        if (LINK.fullmatch(text) and linkmenu.enabled(db)
+                and not (terabox.matches(url) or diskwala(url))):
+            await linkmenu.offer(ctx, chat.id, url)
+            return True
     else:
         if not LINK.fullmatch(text):
             return False
