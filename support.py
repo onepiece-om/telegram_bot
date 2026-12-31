@@ -420,9 +420,9 @@ async def prompt(ctx, uid, name):
         PROMPT
         + "\n"
         + ("Name · " + name if name else "Name hidden")
-        + "\nReply with the problem. The operator sees your message and Telegram ID in a private support group. No passwords, OTPs or banking details. Use /paysupport for Stars. /cancel to stop.",
+        + "\nReply with your problem or suggestion. The operator sees your message and Telegram ID in a private support group. No passwords, OTPs or banking details. Use /paysupport for Stars. /cancel to stop.",
         reply_markup=ForceReply(
-            selective=True, input_field_placeholder="Describe your problem"
+            selective=True, input_field_placeholder="Problem or suggestion"
         ),
     )
     flow = ctx.user_data.setdefault("flow", {})

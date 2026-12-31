@@ -65,30 +65,18 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logging.getLogger("httpx").setLevel(logging.WARNING)
 SIZE = 5
 MENU = "Send a title or choose a category."
-HELP = """FindBuddy
-/language · Hindi, English or Hinglish menus
-/commands · Browse tools and open a menu
-/start or /menu · Choose a section
-/videos · Search your channels and online sources
-/study · Topic notes, books, videos and papers
-/match · Set chat language and interest before /chat\n/alerts · Control job matches, deadline reminders and announcements\n/jobfilters · Set minimum pay, experience and location\n/saved · Check saved jobs\n/dl · Download a supported video in private chat\n/jobs · Choose a job type or send /jobs Sales in Patna
-/govt SSC CGL · Government listings
-/private Sales in Patna · Company jobs
-/chat · 10–17 text only where eligible · 18+ media by consent · /exit to leave
+HELP = """❓ FindBuddy kaise use karein
 
-Search videos
-Send a title or use /find followed by a title. In private chat, channel matches appear first. Use All, Channel or Online to filter results.
+📥 Video / MP3 · Link yahan paste karo (YouTube, Instagram, Facebook)
+🎬 Videos · Naam likh kar dhundo
+💼 Jobs · 📚 Padhai · Button dabao aur chuno
+💬 Random Chat · 10+ age · /exit se bahar aao
+💡 Problem / Suggestion · Kuch kaam na kare ya idea ho
 
-Try /movies, /shows, /episodes, /shorts, /trailers, /docs, /sports or /anime. Add a title after any category. Use /all for unrestricted video types.
-
-/channel name searches connected channels only in private chat.
-/online name searches the web sources only.
-/random and /popular · Choose Browse or search by title.
-/videos opens categories. /id shows your user ID.
-/dl · Paste a public Instagram, YouTube or Facebook video link in private chat. Use /dl off or /dl on to change automatic downloads.
-/support · Choose whether to share your first name, then describe the problem. Direct /support text hides your name. /paysupport · Star payments.
-
-Series and episode guides use TMDB when enabled. Availability varies by source. Channel posts open in Telegram."""
+/menu · Main menu
+/commands · Sab commands
+/privacy · Aapka data
+/paysupport · Star payment help"""
 ABOUT = "Multi Bot · Videos, Padhai, Jobs and age-separated Random Chat. /privacy for chat data. Video search · Internet Archive, optional YouTube and TMDB, plus connected channels. Streaming data via JustWatch. This product uses the TMDB API but is not endorsed or certified by TMDB."
 ALIASES = {
     "series": "shows",

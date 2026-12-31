@@ -6,7 +6,12 @@ import sqlite3
 import feedback
 
 HI = {
+    "Aap kya karna chahte hain?\n\n📥 Video ya MP3 chahiye? Bas link yahan paste karo (YouTube · Instagram · Facebook).": "आप क्या करना चाहते हैं?\n\n📥 वीडियो या MP3 चाहिए? बस लिंक यहाँ पेस्ट करें (YouTube · Instagram · Facebook)।",
     "Aap kya karna chahte hain?": "आप क्या करना चाहते हैं?",
+    "💡 Problem / Suggestion": "💡 समस्या / सुझाव",
+    "❓ Help": "❓ मदद",
+    "⚙️ More": "⚙️ और",
+    "⬅️ Back": "⬅️ वापस",
     "🎬 Videos": "🎬 वीडियो",
     "📚 Padhai": "📚 पढ़ाई",
     "💼 Jobs": "💼 नौकरियाँ",
@@ -122,6 +127,7 @@ HI = {
     "Job profile saved.": "जॉब प्रोफ़ाइल सेव की गई।",
 }
 EN = {
+    "Aap kya karna chahte hain?\n\n📥 Video ya MP3 chahiye? Bas link yahan paste karo (YouTube · Instagram · Facebook).": "What would you like to do?\n\n📥 Need a video or MP3? Just paste the link here (YouTube · Instagram · Facebook).",
     "Aap kya karna chahte hain?": "What would you like to do?",
     "📚 Padhai": "📚 Study",
     "Haan, set up karein": "Yes, set up",

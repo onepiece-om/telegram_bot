@@ -7,18 +7,27 @@ import resources as r
 import vacancies as v
 from resources import back, btn
 
-HOME = "Aap kya karna chahte hain?"
+HOME = "Aap kya karna chahte hain?\n\n📥 Video ya MP3 chahiye? Bas link yahan paste karo (YouTube · Instagram · Facebook)."
 
 
 def home():
     return HOME, K(
         [
-            [btn("🎬 Videos", "videos"), btn("📚 Padhai", "study")],
-            [B("Download", callback_data="pick:go:dl")],
-            [btn("💼 Jobs", "jobs"), btn("💬 Random Chat", "chat")],
-            [B("Chat preferences", callback_data="pref:match:open"), B("Alerts",callback_data="career:alerts")],
-            [btn("Help", "help"), B("Support", callback_data="sup:open")],
-            [B("All commands", callback_data="pick:page:home"),B("Language / भाषा",callback_data="pick:go:language")],
+            [btn("🎬 Videos", "videos"), btn("💼 Jobs", "jobs")],
+            [btn("📚 Padhai", "study"), btn("💬 Random Chat", "chat")],
+            [B("💡 Problem / Suggestion", callback_data="sup:open")],
+            [btn("❓ Help", "help"), btn("⚙️ More", "more")],
+        ]
+    )
+
+
+def more():
+    return "⚙️ More", K(
+        [
+            [B("Language / भाषा", callback_data="pick:go:language"), B("Chat preferences", callback_data="pref:match:open")],
+            [B("Alerts", callback_data="career:alerts"), B("Privacy", callback_data="pick:go:privacy")],
+            [B("All commands", callback_data="pick:page:home")],
+            [btn("⬅️ Back", "home")],
         ]
     )
 
@@ -32,6 +41,8 @@ def state_for(update, ctx):
 def screen(state, page):
     state.clear()
     state["mode"] = page
+    if page == "more":
+        return more()
     if page == "study":
         return r.study_menu()
     if page == "jobs":

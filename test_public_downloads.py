@@ -63,7 +63,9 @@ class PublicDownloads(unittest.IsolatedAsyncioTestCase):
 
     async def test_home_and_menu_switch(self):
         _, home = await self.dispatch("/start", uid=16)
-        self.assertIn("pick:go:dl", self.keys(home))
+        self.assertIn("hub:more", self.keys(home))
+        _, more = (await self.tap("hub:more", uid=16))[-1]
+        self.assertNotIn("pick:go:dl", self.keys(more))
         _, menu = (await self.tap("pick:go:dl", uid=16))[-1]
         self.assertIn("pick:pubauto:off", self.keys(menu))
         self.assertNotIn("disk", str(menu).lower())
