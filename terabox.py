@@ -131,8 +131,12 @@ async def check(response):
         "not_found": "Share or file no longer available.",
         "empty_share": "No downloadable file.",
         "unsupported_host": "Unsupported share domain.",
-    }.get(tag, f"Worker returned HTTP {response.status}.")
-    raise Error("TeraBox · " + message)
+    }.get(tag)
+    if not message:
+        # Show the Worker's own error code, so the reason is visible in Telegram.
+        shown = f" ({tag})" if re.fullmatch(r"[a-z0-9_]{1,40}", tag) else ""
+        message = f"Worker returned HTTP {response.status}{shown}."
+    raise Error("TeraBox · " + message + errno_note(body))
 
 
 def choose(obj, limit):
