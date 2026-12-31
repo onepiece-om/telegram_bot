@@ -33,6 +33,7 @@ from telegram.ext import (
 
 import command_menu as cm
 import linkmenu
+import error_report
 import explore_feed
 import monitor
 import interface
@@ -870,6 +871,9 @@ async def stop(app):
 async def on_error(update, ctx):
     panel.error(ctx.bot_data,ctx.bot.id,type(ctx.error).__name__)
     logging.getLogger(__name__).error("Update failed (%s)", type(ctx.error).__name__)
+    user = update.effective_user if isinstance(update, Update) else None
+    if user and user.id != ctx.bot_data.get("support_owner"):
+        await error_report.send(ctx, "Bot", f"Crash ({type(ctx.error).__name__})")
     if (
         isinstance(update, Update)
         and update.effective_message

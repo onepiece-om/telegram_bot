@@ -4,6 +4,7 @@ import time
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import ApplicationHandlerStop, TypeHandler
+import error_report
 import support
 
 LOG = logging.getLogger(__name__)
@@ -93,6 +94,15 @@ async def check(update, ctx, chat):
         await reject(update)
     if update.message and cmd.startswith("/") and sep and target != ctx.bot.username.lower():
         await reject(update)
+    if update.message and cmd.partition("@")[0] in ("/reporthere", "/reportoff"):
+        # Only a private group that the owner created.
+        if not await support.owned_private(ctx, chat.id):
+            await reject(update)
+        on = cmd == "/reporthere"
+        error_report.bind(ctx.bot_data, ctx.bot.id, chat.id if on else None)
+        await msg.reply_text("FindBuddy · Public user errors will be posted here." if on
+                             else "FindBuddy · Error reports are off.")
+        raise ApplicationHandlerStop
     bound = support.inbox_id(ctx)
     if update.message and cmd == "/bindsupport" and len(msg.text.split()) == 1:
         # Binding performs its own private group verification before saving anything.

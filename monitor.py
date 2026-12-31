@@ -124,6 +124,7 @@ class Work:
     tries: int = 1
     delivered: bool = False
     split: bool = False
+    problem: str = ""
 
     def display(self):
         extra = ""

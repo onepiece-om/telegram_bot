@@ -35,6 +35,7 @@ import extras
 import panel
 import reel_text
 import ig_public
+import error_report
 import disk_import
 import disk_request
 import terabox
@@ -789,6 +790,8 @@ async def run_video(ctx,chat,topic,url,owner,guided,w):
         data["video_work"].remove(w)
         monitor.count(data,"ok" if w.delivered else "fail",w.site)
         monitor.stamp(data,"Video · "+w.site,"Sent" if w.delivered else "Failed",w.delivered)
+        if not owner and not w.delivered and w.problem:
+            await error_report.send(ctx, f"{w.site} · {w.stage}", w.problem)
 
 
 async def attempt_video(ctx, chat, topic, url, owner, guided, w):
@@ -797,6 +800,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
     disk = owner and diskwala(url)
     ig = reel_text.instagram(url)
     async def say(text):
+        w.problem = text
         if disk:
             # Store a short diagnostic, never the URL or raw extractor errors.
             code = "DW-FAILED"
@@ -934,6 +938,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
     except ReelFailure as err:
         if w.stage=="Downloading" and w.tries==1 and err.label.split()[0]=="IG-NET":
             return "retry"
+        w.problem = err.label
         panel.error(ctx.bot_data, ctx.bot.id, err.label)
         await ctx.bot.send_message(chat_id=chat, text=str(err), **topic)
     except Failed as err:
