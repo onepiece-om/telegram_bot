@@ -804,12 +804,13 @@ async def worker(app):
         await asyncio.sleep(30)
 
 
-def job(ctx, chat, topic, url, owner=True, *, guided=False):
+def job(ctx, chat, topic, url, owner=True, *, guided=False, height=None):
     # Reserve synchronously before handing the task to PTB. No URLs in queue metadata.
     data=ctx.bot_data
     if monitor.full(data,owner):
         return ctx.bot.send_message(chat_id=chat,text="Download queue full. Try later.",**topic)
     w=monitor.Work(monitor.site_for(url),owner)
+    w.height=height  # quality tapped in the link menu; None means 480p
     if data.get("metrics_ready") and owner and not LOCAL:
         w.split=extras.get(data["db"],data.get("support_owner"),"large")=="on"
     data.setdefault("video_work",[]).append(w)
@@ -950,7 +951,7 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
                 return
             if path is None:
                 try:
-                    quality=ctx.bot_data.get("quality",480) if owner else 480
+                    quality=w.height or 480
                     token=extras.QUALITY.set(quality)
                     try:
                         path = await media(url, folder, owner, note)
@@ -1099,8 +1100,6 @@ async def start(update, ctx):
     elif not owner and (left := wait_left(ctx.bot_data["db"], update.effective_user.id)):
         text = f"One video every 10 minutes. Try again in {math.ceil(left / 60)} min."
     else:
-        if owner and "boot" in ctx.bot_data:
-            ctx.bot_data["quality"]=int(extras.get(ctx.bot_data["db"],ctx.bot_data["support_owner"],"quality","480"))
         feedback.schedule(ctx, job(ctx, chat.id, topic, url, owner), "Preparing video…")
         return
     if owner and diskwala(url):

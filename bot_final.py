@@ -925,10 +925,6 @@ def build(token, request=None):
     app.add_handler(CommandHandler(list(panel.NAMES), panel.command, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CallbackQueryHandler(panel.confirm, pattern=r"^cast:(?:send|cancel):[a-f0-9]{12}$"))
     # The owner group guard runs before all media and support handlers.
-    quality_chats = filters.ChatType.PRIVATE | filters.ChatType.GROUPS
-    app.add_handler(CommandHandler("quality", extras.quality,
-        filters=filters.UpdateType.MESSAGE & quality_chats), group=-8)
-    app.add_handler(CallbackQueryHandler(extras.quality, pattern=r"^pref:quality:"), group=-8)
     app.add_handler(CommandHandler(["match","history"],extras.settings,filters=dm))
     app.add_handler(CallbackQueryHandler(extras.settings, pattern=r"^pref:(?:match|language|interest|history):[a-zA-Z0-9]+$"))
     app.add_handler(CommandHandler("explore", explore_feed.command, filters=dm))

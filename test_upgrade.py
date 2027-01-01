@@ -34,7 +34,7 @@ class Upgrade(unittest.IsolatedAsyncioTestCase):
         return self.net.calls[-1]
 
     async def test_owner(self):
-        for c in (*panel.NAMES, "quality", "history", "audio"):
+        for c in (*panel.NAMES, "history", "audio"):
             await self.dispatch("/" + c, uid=16)
         self.assertFalse(
             [
@@ -84,8 +84,6 @@ class Upgrade(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(career.opt(self.db, 16, "news"))
 
     async def test_settings(self):
-        await self.dispatch("/quality 720")
-        self.assertEqual(extras.get(self.db, 15, "quality"), "720")
         await self.dispatch("/history on")
         extras.record(
             self.ctx, "https://instagram.com/reel/private-data?token=danger", "Video"

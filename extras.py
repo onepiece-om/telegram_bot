@@ -131,18 +131,6 @@ def menu(db, uid, kind):
                     ]
                 )
         rows.append([B("Start chat", callback_data="hub:chat")])
-    elif kind == "quality":
-        current = get(db, uid, "quality", "480")
-        text = (
-            f"🎬 Video quality · Owner only\nSelected · {current}p\n"
-            "Applies across chats when formats are available. "
-            "Direct files keep their original quality."
-        )
-        buttons = [
-            B(("✓ " if n == current else "") + n + "p", callback_data="pref:quality:" + n)
-            for n in sorted(OPTIONS, key=int)
-        ]
-        rows = [buttons[:2], buttons[2:]]
     else:
         state = get(db, uid, "history", "off")
         text = (
@@ -163,49 +151,6 @@ def menu(db, uid, kind):
         ]
     return text, K(rows)
 
-
-async def quality(update, ctx):
-    """One owner preference across chats. Never pass controls to chat relays."""
-    q = update.callback_query
-    user, chat, msg = update.effective_user, update.effective_chat, update.effective_message
-    if not (
-        user and not user.is_bot and user.id == ctx.bot_data.get("support_owner")
-        and chat and chat.type in ("private", "group", "supergroup")
-        and (chat.type != "private" or chat.id == user.id)
-        and msg and msg.is_accessible and msg.from_user
-        and msg.from_user.id == (ctx.bot.id if q else user.id)
-        and not msg.sender_chat and not msg.via_bot and not msg.forward_origin
-        and not getattr(msg, "business_connection_id", None)
-    ):
-        if q:
-            await q.answer("Only the owner can change video quality.")
-        raise ApplicationHandlerStop
-
-    db = ctx.bot_data["db"]
-    if q:
-        value = q.data.removeprefix("pref:quality:")
-        if value not in OPTIONS:
-            await q.answer("Open /quality again.")
-            raise ApplicationHandlerStop
-    else:
-        args = ctx.args or []
-        value = args[0].lower().removesuffix("p") if len(args) == 1 else ""
-    if value in OPTIONS:
-        put(db, user.id, "quality", value)
-    text, kb = menu(db, user.id, "quality")
-    if q:
-        from bot_final import edit
-
-        await q.answer(f"{value}p saved")
-        await edit(msg, text, kb)
-    else:
-        topic = {}
-        if msg.is_topic_message and msg.message_thread_id:
-            topic["message_thread_id"] = msg.message_thread_id
-        await ctx.bot.send_message(
-            chat_id=chat.id, text=text, reply_markup=kb, **topic
-        )
-    raise ApplicationHandlerStop
 
 
 async def settings(update, ctx):

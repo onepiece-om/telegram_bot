@@ -135,3 +135,26 @@ class Menu(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QualityMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_video_asks_quality_then_downloads(self):
+        ctx = N(bot_data={}, bot=N(send_message=AsyncMock()))
+        await linkmenu.offer(ctx, 7, YT)
+        token = next(iter(ctx.bot_data["link_menu"]))
+
+        async def press(action):
+            update = tapped(ctx, action)
+            update.callback_query.data = f"lm:{action}:{token}"
+            update.callback_query.edit_message_reply_markup = AsyncMock()
+            with self.assertRaises(linkmenu.ApplicationHandlerStop):
+                await linkmenu.tap(update, ctx)
+            return update.callback_query.edit_message_reply_markup
+
+        with patch.object(linkmenu.dl, "is_owner", return_value=True), \
+                patch.object(linkmenu, "run", AsyncMock()) as run:
+            shown = await press("video")
+            self.assertIn("720p", str(shown.await_args.args[0].to_dict()))
+            run.assert_not_awaited()
+            await press("q720")
+            run.assert_awaited_once_with(ctx, 7, YT, "video", 720)

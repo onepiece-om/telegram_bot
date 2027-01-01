@@ -123,8 +123,6 @@ class Menus(unittest.IsolatedAsyncioTestCase):
             "Unavailable",
             (await self.tap("pick:page:owner", **{"from": f.USER}))[-1][1]["text"],
         )
-        _, p = (await self.tap("pick:go:quality"))[-1]
-        self.assertIn("pref:quality:720", self.keys(p))
         _, p = (await self.tap("pick:go:jobs", uid=16))[-1]
         self.keys(p)
 

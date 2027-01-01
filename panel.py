@@ -309,7 +309,7 @@ async def command(update, ctx):
         reports = db.execute(
             "SELECT count(*) FROM chat_reports WHERE resolved=0"
         ).fetchone()[0]
-        text = f"FindBuddy · Owner\n\nTracked visitors · {total}\nActive 24h · {active}\nActive 7d · {new}\nOpen reports · {reports}\nJob alerts · {len(subscribers(db,'jobs'))}\nAnnouncements · {len(subscribers(db,'news'))}\n\n/stats   /health   /errors\n/backup   /broadcast   /group\n/quality   /history   /audio   /lyrics   /summary\n\n/broadcast previews first. /backup stays on your server."
+        text = f"FindBuddy · Owner\n\nTracked visitors · {total}\nActive 24h · {active}\nActive 7d · {new}\nOpen reports · {reports}\nJob alerts · {len(subscribers(db,'jobs'))}\nAnnouncements · {len(subscribers(db,'news'))}\n\n/stats   /health   /errors\n/backup   /broadcast   /group\n/history   /audio   /lyrics   /summary\n\n/broadcast previews first. /backup stays on your server."
         text+="\n\n"+monitor.summary(d)
     elif name == "stats":
         rows = db.execute(

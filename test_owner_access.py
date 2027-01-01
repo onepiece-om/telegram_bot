@@ -42,7 +42,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
             await self.member(16,chat=foreign)
         start = len(self.net.calls)
         for uid in (15,16):
-            for cmd in ("/dashboard","/quality 1080","/help","/start","/disk "+disk.URL):
+            for cmd in ("/dashboard","/help","/start","/disk "+disk.URL):
                 await self.dispatch(cmd,uid=uid,chat=foreign)
         self.assertFalse([n for n,p in self.net.calls[start:] if not n.startswith("getChat")])
         self.direct.assert_not_called()
@@ -50,16 +50,15 @@ class Owner(unittest.IsolatedAsyncioTestCase):
     async def test_block_even_early_handlers(self):
         for uid,kw in ((16,{}),(15,{"via_bot":f.SELF}),(15,{"sender_chat":disk.GROUP})):
             start = len(self.net.calls)
-            for cmd in ("/dashboard","/help","/quality 1080", "/screen", "/disk "+disk.URL):
+            for cmd in ("/dashboard","/help","/screen", "/disk "+disk.URL):
                 await self.dispatch(cmd,7,uid,**kw)
             self.assertFalse([n for n,p in self.net.calls[start:] if n.startswith("send")])
-        self.assertEqual(extras.get(self.db,15,"quality"),"Any")
         self.direct.assert_not_called()
 
     async def test_owner_commands_and_threads(self):
         for topic in (None,7):
             for name in ("health","dashboard","stats","errors","growth","sources","progress",
-                         "large","queue","quality","dl","disk","reels","commands","start","id"):
+                         "large","queue","dl","disk","reels","commands","start","id"):
                 with self.subTest(name=name,topic=topic):
                     method,p=await self.dispatch("/"+name+"@search_test_bot",topic,chat=disk.GROUP)
                     self.assertEqual(method,"sendMessage")
@@ -93,7 +92,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(set(sent),{15})
 
     async def test_support_and_settings_dm(self):
-        for command in ("/support","/health","/dashboard","/disk","/quality","/reels"):
+        for command in ("/support","/health","/dashboard","/disk","/reels"):
             _,p=await self.dispatch(command)
             self.assertEqual(p["chat_id"],15)
             self.assertFalse(p.get("protect_content"))
@@ -116,7 +115,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         botuser = SimpleNamespace(user=SimpleNamespace(id=self.app.bot.id),status="member")
         with patch.object(type(self.app.bot),"get_chat",AsyncMock(return_value=fake)),patch.object(
                 type(self.app.bot),"get_chat_member", AsyncMock(return_value=botuser)):
-            for cmd in ("/dashboard","/health","/disk","/quality","/commands"):
+            for cmd in ("/dashboard","/health","/disk","/commands"):
                 method, item = await self.dispatch(cmd,topic=8, chat=room)
                 self.assertEqual(method,"sendMessage")
                 self.assertEqual(item["chat_id"],room["id"])
@@ -132,7 +131,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
     async def test_shared_owner_group_keeps_diagnostics_private(self):
         room = {**disk.GROUP,"id": -1008889991112}
         with patch.object(support,"owned_private", AsyncMock(return_value=(room,5))):
-            for cmd in ("/dashboard","/errors","/quality","/disk","/health","/history"):
+            for cmd in ("/dashboard","/errors","/disk","/health","/history"):
                 method,item = await self.dispatch(cmd,chat=room)
                 self.assertEqual(method,"sendMessage")
                 self.assertEqual(item["chat_id"],15)

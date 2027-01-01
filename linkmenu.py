@@ -24,6 +24,7 @@ import summary
 
 LIFE = 600
 INFO = ("details", "subs", "thumb")
+HEIGHTS = {"q360": 360, "q480": 480, "q720": 720, "q1080": 1080}
 # What people other than the owner may use. Summary needs a paid key.
 PUBLIC = ("video", "audio", "details", "thumb", "subs", "close")
 INFO_GAP = 30  # seconds between a public user's caption, thumbnail or subtitle requests
@@ -48,6 +49,15 @@ def keyboard(token, url, owner=True):
         rows.append([b("🧠 Summary", "en"), b("🧠 हिंदी सारांश", "hi")])
     rows.append([b("✖ Close", "close")])
     return K(rows)
+
+
+def quality_keyboard(token):
+    def b(label, action):
+        return B(label, callback_data=f"lm:{action}:{token}")
+
+    return K([[b("360p", "q360"), b("480p", "q480")],
+              [b("720p", "q720"), b("1080p", "q1080")],
+              [b("⬅ Back", "back")]])
 
 
 async def offer(ctx, chat, url, owner=True):
@@ -137,6 +147,13 @@ async def tap(update, ctx):
     if action == "close":
         ctx.bot_data["link_menu"].pop(token, None)
         await q.edit_message_reply_markup(None)
+    elif owner and action == "video":
+        await q.edit_message_reply_markup(quality_keyboard(token))
+    elif owner and action == "back":
+        await q.edit_message_reply_markup(keyboard(token, url))
+    elif owner and action in HEIGHTS:
+        await q.edit_message_reply_markup(keyboard(token, url))
+        await run(ctx, chat, url, "video", HEIGHTS[action])
     elif owner:
         await run(ctx, chat, url, action)
     else:
@@ -144,7 +161,7 @@ async def tap(update, ctx):
     raise ApplicationHandlerStop
 
 
-async def run(ctx, chat, url, action):
+async def run(ctx, chat, url, action, height=None):
     async def say(text):
         await ctx.bot.send_message(chat_id=chat, text=text)
 
@@ -153,10 +170,8 @@ async def run(ctx, chat, url, action):
     if action == "video":
         if monitor.full(ctx.bot_data, True):
             return await say("Download queue full. Try again shortly.")
-        if "boot" in ctx.bot_data:
-            ctx.bot_data["quality"] = int(extras.get(
-                ctx.bot_data["db"], ctx.bot_data["support_owner"], "quality", "480"))
-        feedback.schedule(ctx, dl.job(ctx, chat, {}, url, True), "Preparing video…")
+        feedback.schedule(ctx, dl.job(ctx, chat, {}, url, True, height=height),
+                          "Preparing video…")
     elif action == "lyrics":
         await song_text.start(ctx, chat, {}, url)
     elif action in ("audio", "en", "hi"):

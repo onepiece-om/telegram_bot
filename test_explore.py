@@ -388,8 +388,6 @@ class Explore(unittest.IsolatedAsyncioTestCase):
                 self.dispatch("/dl " + public.IG, uid=18), 6
             )
             self.assertEqual((name, msg["chat_id"]), ("sendVideo", 18))
-        await self.dispatch("/quality 720", topic=7)
-        self.assertEqual(extras.get(self.db, 15, "quality"), "720")
         self.assertFalse(self.feed.delivery.done())
         self.assertEqual(self.app.bot_data["video_work"], [])
         release.set()
@@ -475,7 +473,7 @@ class Explore(unittest.IsolatedAsyncioTestCase):
             await xp.start(self.app)
         self.assertNotIn("explore", self.app.bot_data)
         msg = (await self.dispatch("/dl"))[1]
-        self.assertIn("pick:go:quality", str(msg))
+        self.assertIn("pick:go:audio", str(msg))
         self.assertNotIn("xp:", str(msg))
         self.assertIn("FindBuddy online", (await self.dispatch("/health"))[1]["text"])
 

@@ -70,7 +70,6 @@ OWNER = (
     "broadcast",
     "group",
     "history",
-    "quality",
     "audio",
     "summary",
     "lyrics",
@@ -155,7 +154,6 @@ def dashboard():
         "backup",
         "broadcast",
         "group",
-        "quality",
         "history", "sources", "queue", "growth", "progress", "large", "disk",
     )
 
@@ -167,7 +165,7 @@ def private_link(bot):
 def pages(update, ctx):
     if update.effective_chat.type != "private":
         if owner_access.verified(update,ctx):
-            return {"home": ("Owner group", ("dashboard","health","errors","screen","videos","dl","disk","quality","audio","reels","help")),
+            return {"home": ("Owner group", ("dashboard","health","errors","screen","videos","dl","disk","audio","reels","help")),
                     "owner": ("Owner tools", OWNER),
                     "work": PUBLIC["work"], "info": PUBLIC["info"]}
         names = ("videos", "find", "help")
@@ -293,7 +291,6 @@ def media_keys(kind, owner, auto=False):
         if owner:
             keys.append(
                 [
-                    go("quality"),
                     button(
                         "Auto off" if auto else "Auto on",
                         "auto:off" if auto else "auto:on",

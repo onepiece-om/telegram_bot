@@ -17,7 +17,7 @@ PRIVATE = {"explore", "backup", "broadcast", "announce", "history", "group", "la
            "jobs", "govt", "private", "study", "job", "sarkari", "padhai", "channel",
            "reports", "ban", "unban", "resolve", "payissues", "payrefund", "payresolve", "remove"}
 GENERAL = {"start", "menu", "commands", "stop", "id", "about", "help", "privacy",
-           "videos","dl","disk","reels","audio","music","summary","quality","lyrics","caption",
+           "videos","dl","disk","reels","audio","music","summary","lyrics","caption",
            "movie","tv","series","episode","documentaries","clips","cancel"}
 
 async def leave(ctx, chat):
@@ -126,7 +126,7 @@ async def check(update, ctx, chat):
             if not update.message or not cmd.startswith("/"):
                 await reject(update)
             name = cmd[1:]
-            if name in PRIVATE | PANEL | {"dl","disk","audio","music","reels","quality","lyrics","summary",
+            if name in PRIVATE | PANEL | {"dl","disk","audio","music","reels","lyrics","summary",
                                            "caption","support","commands","id"}:
                 await private_command(update,ctx)
             if name not in ({"start","menu","help","about","videos","movie","series","tv",
