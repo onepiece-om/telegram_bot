@@ -1,4 +1,6 @@
 """Extra integration checks for /disk. No external account, file, or network."""
+import unittest
+import unittest.mock
 
 import unittest
 from types import SimpleNamespace as NS
@@ -138,3 +140,10 @@ class Guided(unittest.IsolatedAsyncioTestCase):
 
 
 DIRECT = dl.direct
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

@@ -1,4 +1,6 @@
 """No real accounts, videos or network requests."""
+import unittest
+import unittest.mock
 
 import unittest, tempfile
 from types import SimpleNamespace
@@ -240,3 +242,10 @@ class DownloadBoundary(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(d.ReelFailure, "IG-BLOCK"):
                 await d.media(URL, root, False)
             fetch.assert_not_called()
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

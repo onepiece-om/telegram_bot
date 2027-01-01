@@ -263,6 +263,48 @@ async def public(url):
         return False
 
 
+PARTS = 4  # Connections for one big direct file.
+PARALLEL_FROM = 20 * 1024 * 1024
+
+
+async def parallel(session, url, path, total):
+    """Fetch one file in ranges. False means use the normal single connection."""
+    done = 0
+
+    async def piece(f, start, end):
+        nonlocal done
+        headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+        async with session.get(
+            url, headers=headers, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=TIMEOUT, sock_read=60),
+        ) as r:
+            if r.status != 206 or r.headers.get("Content-Range") != f"bytes {start}-{end}/{total}":
+                raise ValueError("range refused")
+            at = start
+            async for chunk in r.content.iter_chunked(262144):
+                if at + len(chunk) > end + 1:
+                    raise ValueError("range too long")
+                f.seek(at)  # No await between seek and write.
+                f.write(chunk)
+                at += len(chunk)
+                done += len(chunk)
+                monitor.progress(done, total)
+            if at != end + 1:
+                raise ValueError("range too short")
+
+    step = -(-total // PARTS)
+    complete = True
+    try:
+        with path.open("wb") as f:
+            async with asyncio.TaskGroup() as group:
+                for start in range(0, total, step):
+                    group.create_task(piece(f, start, min(start + step, total) - 1))
+    except* (ValueError, aiohttp.ClientError, TimeoutError):
+        LOG.info("Parallel download not possible; using one connection")
+        complete = False
+    return complete
+
+
 async def direct(session, url, folder, hint=None, *, video_only=False):
     """Save a plain file link. Returns None for a web page."""
     disk = diskwala(url)
@@ -319,6 +361,12 @@ async def direct(session, url, folder, hint=None, *, video_only=False):
             if r.content_type == "video/mp4" and not name.lower().endswith(".mp4"):
                 name += ".mp4"
             path = Path(folder) / name
+            total = r.content_length or 0
+            headers = getattr(r, "headers", {})
+            if (total >= PARALLEL_FROM and headers.get("Accept-Ranges") == "bytes"
+                    and not headers.get("Content-Encoding")
+                    and await parallel(session, url, path, total)):
+                return path
             size = 0
             with path.open("wb") as f:
                 async for chunk in r.content.iter_chunked(65536):
@@ -425,7 +473,7 @@ def command(url, folder, owner, cookies=None, info=None):
         sys.executable, "-m", "yt_dlp",
         "--ignore-config", "--no-playlist", "--no-progress", "--encoding", "utf-8",
         "--max-filesize", str(limit), "--socket-timeout", "30",
-        "--concurrent-fragments", "4",
+        "--concurrent-fragments", "8", "--http-chunk-size", "10M",
         "-f", f"bv*{video}+ba{audio}/b{whole}/wv*+wa/w",
         "-S", f"res:{extras.QUALITY.get()},vcodec:h264,acodec:aac",
         "--merge-output-format", "mp4", "--remux-video", "mkv>mp4/mov>mp4",
@@ -794,6 +842,15 @@ async def run_video(ctx,chat,topic,url,owner,guided,w):
             await error_report.send(ctx, f"{w.site} · {w.stage}", w.problem)
 
 
+async def done_notice(ctx, chat, topic):
+    """A separate message, so the person knows the whole job has finished."""
+    try:
+        note = await ctx.bot.send_message(chat_id=chat, text="✅ Download complete.", **topic)
+        expire_later(ctx.bot_data["db"], chat, note.message_id)
+    except Exception as err:  # noqa: BLE001 - the file is already delivered
+        LOG.warning("Completion notice failed (%s)", type(err).__name__)
+
+
 async def attempt_video(ctx, chat, topic, url, owner, guided, w):
     limit = fetch_limit(owner)
     tera = terabox.matches(url)
@@ -838,8 +895,10 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             if sent:
                 w.delivered=True
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
+                await done_notice(ctx, chat, topic)
                 return
         w.stage="Downloading"
+        started = time.monotonic()
         if FOLDER:
             os.makedirs(FOLDER, exist_ok=True)
         if (w.split or LOCAL) and shutil.disk_usage(FOLDER or tempfile.gettempdir()).free < 2 * limit+128*1048576:
@@ -908,6 +967,11 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             if (share or (owner and chat < 0)) and not await disk_import.safe(ctx, chat, topic):
                 return
             w.stage="Uploading"
+            size_mb = path.stat().st_size / 1048576
+            fetched = time.monotonic()
+            took = max(fetched - started, 0.001)
+            LOG.warning("TIMING %s download: %.1f MB in %.0f s (%.2f MB/s)",
+                        w.site, size_mb, took, size_mb / took)
             if path.stat().st_size>LIMIT:
                 if not w.split:
                     raise TooBig
@@ -929,12 +993,16 @@ async def attempt_video(ctx, chat, topic, url, owner, guided, w):
             else:
                 sent = await upload(ctx, chat, topic, path, None)
             w.delivered=True
+            took = max(time.monotonic() - fetched, 0.001)
+            LOG.warning("TIMING %s upload+split: %.1f MB in %.0f s (%.2f MB/s)",
+                        w.site, size_mb, took, size_mb / took)
             if owner and ctx.bot_data.get("support_owner") and "boot" in ctx.bot_data:
                 extras.record(ctx,url,"Video")
             if ig:
                 reel_text.save(ctx.bot_data, chat, topic, sent.message_id, note.get("caption"), KEEP)
             if path.stat().st_size<=LIMIT:
                 expire_later(ctx.bot_data["db"], chat, sent.message_id)
+            await done_notice(ctx, chat, topic)
     except ReelFailure as err:
         if w.stage=="Downloading" and w.tries==1 and err.label.split()[0]=="IG-NET":
             return "retry"

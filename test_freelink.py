@@ -1,4 +1,6 @@
 """No external traffic. Test the download flow with a real generated silent MP4."""
+import unittest
+import unittest.mock
 import asyncio
 import shutil
 import socket
@@ -140,3 +142,10 @@ class FreeLink(unittest.IsolatedAsyncioTestCase):
             _,p=await self.dispatch("/errors")
             self.assertIn(expected,p["text"].splitlines()[1])
             self.assertNotIn(fixture.URL,p["text"])
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

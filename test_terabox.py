@@ -1,4 +1,6 @@
 """Exercise the dispatcher, real video probe, and Worker contract offline."""
+import unittest
+import unittest.mock
 import json
 import tempfile
 from pathlib import Path
@@ -148,3 +150,10 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             await tb.setup(ORIGIN,SECRET)
         self.session.post.assert_not_called()
         self.assertFalse(tb.CONFIG.exists())
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

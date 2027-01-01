@@ -1,6 +1,8 @@
 """Exercise Telegram routing and media output without contacting any service."""
 
 import unittest
+import unittest.mock
+import unittest
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
 import test_bot as f
@@ -139,3 +141,10 @@ class ReelText(unittest.IsolatedAsyncioTestCase):
             args[args.index("--print-to-file") + 1], "after_move:%(description|)s"
         )
         self.assertFalse(rt.instagram("https://instagram.com.evil.example/x"))
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

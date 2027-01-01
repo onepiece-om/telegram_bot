@@ -1,5 +1,7 @@
 """Local fixtures only. No user pages, login data or Telegram requests."""
 
+import unittest
+import unittest.mock
 import sqlite3
 import tempfile
 import unittest
@@ -218,3 +220,10 @@ class OwnerPlayer(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(send.await_args.args[4])
             self.assertTrue(send.await_args.kwargs["video_only"])
             extract.assert_not_called()
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

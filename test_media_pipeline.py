@@ -1,4 +1,6 @@
 """Use a generated silent clip, loopback server, real media tools and fake Telegram."""
+import unittest
+import unittest.mock
 
 import asyncio
 import yt_dlp
@@ -159,3 +161,10 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 self.db.execute("select count(*) from dl_expire").fetchone()[0], 4
             )
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

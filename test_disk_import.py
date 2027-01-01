@@ -1,4 +1,6 @@
 """Use real update parsing and dispatch, with a local Telegram transport."""
+import unittest
+import unittest.mock
 
 import os
 import unittest
@@ -238,3 +240,10 @@ class Resolver(unittest.IsolatedAsyncioTestCase):
             upload.assert_awaited_once()
             generic.assert_not_called()
             bot.send_message.assert_not_called()
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

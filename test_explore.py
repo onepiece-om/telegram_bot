@@ -1,4 +1,6 @@
 """Offline integration tests. Real dispatcher, SQLite, loopback HTTP and a silent MP4."""
+import unittest
+import unittest.mock
 
 import asyncio
 import hmac
@@ -839,3 +841,10 @@ class Explore(unittest.IsolatedAsyncioTestCase):
         self.feed.pending_folder = (token, 0, link)
         self.assertIn("Expired", str(await self.tap("xp:add:" + token)))
         self.mock.request.assert_not_called()
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)

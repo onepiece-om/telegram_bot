@@ -1,6 +1,8 @@
 """Exercise private access, owner isolation and direct MP4 delivery without real accounts."""
 from pathlib import Path
 import unittest
+import unittest.mock
+import unittest
 from unittest.mock import patch
 import json
 
@@ -176,3 +178,10 @@ class PublicDownloads(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(check(url=IG.replace("Clip","Different")))
         self.assertIsNone(check(contentUrl=disk.URL))
         self.assertIsNone(check(isAccessibleForFree=False))
+
+
+def setUpModule():
+    # These tests check file delivery; the completion notice has its own test.
+    quiet = unittest.mock.patch("download.done_notice", new=unittest.mock.AsyncMock())
+    quiet.start()
+    unittest.addModuleCleanup(quiet.stop)
